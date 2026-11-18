@@ -432,7 +432,7 @@ export function Editor(props: EditorProps) {
     }),
     EditorView.theme({
       '&': { height: '100%', backgroundColor: 'transparent', color: 'var(--text)' },
-      '.cm-scroller': { fontFamily: 'var(--font-mono)', fontSize: 'var(--editor-font-size, 14px)', lineHeight: '1.9', overflow: 'auto' },
+      '.cm-scroller': { fontFamily: 'var(--font-mono)', fontWeight: 400, fontSize: 'var(--editor-font-size, 14px)', lineHeight: '1.9', overflow: 'auto' },
       '.cm-content': { padding: '32px 36px', minHeight: '100%', caretColor: 'var(--accent)' },
       '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--muted)', borderRight: 'none' },
       '.cm-lineNumbers .cm-gutterElement': { paddingLeft: '12px', paddingRight: '8px' },

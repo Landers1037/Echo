@@ -117,6 +117,112 @@ func TestUIStyleLegacyDefaultValidationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestUIFontLegacyDefaultValidationAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".echo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".echo", "state.json"), []byte(`{"settings":{"theme":"dark","accent":"#9379b7","assetsDir":".assets"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.state.Settings.UIFont != "source-han" {
+		t.Fatalf("legacy uiFont: %q", s.state.Settings.UIFont)
+	}
+	h := NewHandler(attachStore(s), false)
+	stateFile := filepath.Join(root, ".echo", "state.json")
+	before, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, font := range []any{"comic", "Source-Han"} {
+		rr := request(t, h, "PUT", "/api/settings", map[string]any{"uiFont": font})
+		if rr.Code != 400 || s.state.Settings.UIFont != "source-han" {
+			t.Fatalf("accepted invalid font %v: %d %s", font, rr.Code, rr.Body.String())
+		}
+		after, readErr := os.ReadFile(stateFile)
+		if readErr != nil || !bytes.Equal(before, after) {
+			t.Fatalf("invalid font %v changed saved settings: %v", font, readErr)
+		}
+	}
+	rr := request(t, h, "PUT", "/api/settings", map[string]any{"uiFont": ""})
+	if rr.Code != 200 || s.state.Settings.UIFont != "source-han" {
+		t.Fatalf("empty font was not kept as default: %d %+v", rr.Code, s.state.Settings)
+	}
+	rr = request(t, h, "PUT", "/api/settings", map[string]any{"uiFont": "wenkai"})
+	if rr.Code != 200 || s.state.Settings.UIFont != "wenkai" {
+		t.Fatalf("save wenkai: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = request(t, h, "PUT", "/api/settings", map[string]any{"editorLineNumbers": true})
+	if rr.Code != 200 || s.state.Settings.UIFont != "wenkai" || !s.state.Settings.EditorLineNumbers {
+		t.Fatalf("partial update lost font: %d %+v", rr.Code, s.state.Settings)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.state.Settings.UIFont != "wenkai" || reopened.state.Settings.Theme != "dark" {
+		t.Fatalf("font not persisted: %+v", reopened.state.Settings)
+	}
+	rr = request(t, h, "PUT", "/api/settings", map[string]any{"uiFont": "system"})
+	if rr.Code != 200 || s.state.Settings.UIFont != "system" {
+		t.Fatalf("save system font: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestUIFontWeightLegacyDefaultValidationAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".echo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".echo", "state.json"), []byte(`{"settings":{"theme":"dark","accent":"#9379b7","assetsDir":".assets"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.state.Settings.UIFontWeight != "regular" {
+		t.Fatalf("legacy uiFontWeight: %q", s.state.Settings.UIFontWeight)
+	}
+	h := NewHandler(attachStore(s), false)
+	stateFile := filepath.Join(root, ".echo", "state.json")
+	before, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, weight := range []any{"black", "700"} {
+		rr := request(t, h, "PUT", "/api/settings", map[string]any{"uiFontWeight": weight})
+		if rr.Code != 400 || s.state.Settings.UIFontWeight != "regular" {
+			t.Fatalf("accepted invalid weight %v: %d %s", weight, rr.Code, rr.Body.String())
+		}
+		after, readErr := os.ReadFile(stateFile)
+		if readErr != nil || !bytes.Equal(before, after) {
+			t.Fatalf("invalid weight %v changed saved settings: %v", weight, readErr)
+		}
+	}
+	rr := request(t, h, "PUT", "/api/settings", map[string]any{"uiFontWeight": ""})
+	if rr.Code != 200 || s.state.Settings.UIFontWeight != "regular" {
+		t.Fatalf("empty weight was not kept as default: %d %+v", rr.Code, s.state.Settings)
+	}
+	for _, weight := range []string{"thin", "light", "bold", "heavy"} {
+		rr = request(t, h, "PUT", "/api/settings", map[string]any{"uiFontWeight": weight})
+		if rr.Code != 200 || s.state.Settings.UIFontWeight != weight {
+			t.Fatalf("save weight %s: %d %s", weight, rr.Code, rr.Body.String())
+		}
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.state.Settings.UIFontWeight != "heavy" {
+		t.Fatalf("weight not persisted: %+v", reopened.state.Settings)
+	}
+}
+
 func TestEditorFontSizeValidationPreservesSettings(t *testing.T) {
 	s := testStore(t)
 	h := NewHandler(attachStore(s), false)

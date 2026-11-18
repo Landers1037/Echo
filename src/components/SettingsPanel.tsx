@@ -6,7 +6,7 @@ import { StorageSettings } from './StorageSettings'
 import { VersionRepoSettings } from './VersionRepoSettings'
 import { AgentSettings } from './AgentSettings'
 import { ConnectionSettings, connectionChanged, connectionOrigin, loadConnectionDraft, type ConnectionDraft } from './ConnectionSettings'
-import type { AgentConfig, AgentConfigInput, NoteWidth, Settings, SettingsPreview, UIStyle } from '../types'
+import type { AgentConfig, AgentConfigInput, NoteWidth, Settings, SettingsPreview, UIFont, UIFontWeight, UIStyle } from '../types'
 import { canonicalShortcut, findConflict, formatShortcut, isBindableShortcut, keyFromEvent, resolveShortcuts, shortcutActions, shortcutGroups, withShortcut } from '../shortcuts'
 import './SettingsPanel.css'
 
@@ -19,6 +19,8 @@ const uiStyles: { id: UIStyle; label: string; desc: string; accent: string; dark
   { id: 'glass', label: '清透玻璃', desc: '渐变底，毛玻璃', accent: '#7a6ff0' },
   { id: 'ink', label: '水墨东方', desc: '宣纸墨色，朱砂点睛', accent: '#b23a2b', darkAccent: '#d4584a' },
 ]
+const uiFonts: { id: UIFont; label: string }[] = [{ id: 'source-han', label: '思源黑体' }, { id: 'wenkai', label: '霞鹜文楷' }, { id: 'system', label: '系统字体' }]
+const uiFontWeights: { id: UIFontWeight; label: string }[] = [{ id: 'thin', label: '极细' }, { id: 'light', label: '细' }, { id: 'regular', label: '默认' }, { id: 'bold', label: '粗' }, { id: 'heavy', label: '极粗' }]
 const noteWidths: { id: NoteWidth; label: string }[] = [{ id: 'default', label: '默认' }, { id: 'medium', label: '中' }, { id: 'large', label: '大' }]
 const sections = [{ id: 'appearance', label: '外观设置', icon: Palette }, { id: 'notes', label: '笔记设置', icon: NotebookPen }, { id: 'agent', label: 'Agent 设置', icon: Bot }, { id: 'connection', label: '对接配置', icon: Cable }, { id: 'shortcuts', label: '快捷键设置', icon: Keyboard }, { id: 'repository', label: '仓库设置', icon: GitBranch }, { id: 'storage', label: '存储设置', icon: HardDrive }] as const
 
@@ -44,7 +46,7 @@ export function SettingsPanel({ settings, systemDark, agent, onPreview, onSave, 
     const presets = [style.accent, style.darkAccent].filter((color): color is string => Boolean(color)).map(color => color.toLowerCase())
     patch({ theme, accent: presets.includes(draft.accent.toLowerCase()) ? accentFor(draft.uiStyle, theme) : draft.accent })
   }
-  useEffect(() => { onPreview({ theme: draft.theme, accent: draft.accent, editorFontSize: draft.editorFontSize, uiStyle: draft.uiStyle }) }, [draft.theme, draft.accent, draft.editorFontSize, draft.uiStyle, onPreview])
+  useEffect(() => { onPreview({ theme: draft.theme, accent: draft.accent, editorFontSize: draft.editorFontSize, uiStyle: draft.uiStyle, uiFont: draft.uiFont, uiFontWeight: draft.uiFontWeight }) }, [draft.theme, draft.accent, draft.editorFontSize, draft.uiStyle, draft.uiFont, draft.uiFontWeight, onPreview])
   useEffect(() => () => onPreview(null), [onPreview])
   useEffect(() => { setAgentDraft(agent); setAgentKey('') }, [agent])
   const agentChanged = Boolean(agent && agentDraft && (agentKey.trim() || agentDraft.enabled !== agent.enabled || agentDraft.baseURL !== agent.baseURL || agentDraft.model !== agent.model || agentDraft.contextTokens !== agent.contextTokens || agentDraft.maxOutputTokens !== agent.maxOutputTokens || agentDraft.temperature !== agent.temperature || agentDraft.systemPrompt !== agent.systemPrompt || agentDraft.timeoutSeconds !== agent.timeoutSeconds))
@@ -69,6 +71,7 @@ export function SettingsPanel({ settings, systemDark, agent, onPreview, onSave, 
           {section === 'appearance' && <>
             <div className="settings-page-heading"><h3>外观设置</h3></div>
             <section className="settings-section"><h4>界面风格</h4><div className="style-options">{uiStyles.map(style => <button type="button" key={style.id} aria-pressed={draft.uiStyle === style.id} className="style-option" onClick={() => chooseStyle(style.id)}><span className="style-swatch" data-style-preview={style.id} aria-hidden="true"><span className="style-swatch-side" /><span className="style-swatch-main"><span className="style-swatch-heading">标题</span><span className="style-swatch-line" /><span className="style-swatch-line short" /></span></span><span className="style-copy"><strong>{style.label}</strong><small>{style.desc}</small></span></button>)}</div></section>
+            <section className="settings-section"><h4>界面字体</h4><div className="setting-row"><div><strong>默认字体</strong><p>应用于界面和笔记正文。源码与代码块仍使用等宽字体。</p></div><div className="font-options" role="tablist" aria-label="界面字体">{uiFonts.map(item => <button type="button" key={item.id} role="tab" aria-selected={draft.uiFont === item.id} onClick={() => patch({ uiFont: item.id })}>{item.label}</button>)}</div></div><div className="setting-row"><div><strong>字体粗细</strong><p>极细到极粗调整正文粗细。标题不会轻于所选粗细。</p></div><div className="font-options" role="tablist" aria-label="字体粗细">{uiFontWeights.map(item => <button type="button" key={item.id} role="tab" aria-selected={draft.uiFontWeight === item.id} onClick={() => patch({ uiFontWeight: item.id })}>{item.label}</button>)}</div></div></section>
             <section className="settings-section"><h4>主题</h4><div className="theme-options">{([['light', '明亮', Sun], ['dark', '暗黑', Moon], ['system', '跟随系统', Monitor]] as const).map(([value, label, Icon]) => <button type="button" key={value} aria-pressed={draft.theme === value} className={`theme-option ${draft.theme === value ? 'selected' : ''}`} onClick={() => chooseTheme(value)}><Icon size={22} /><span>{label}</span></button>)}</div>
               <label className="field-label">强调色</label><div className="accent-options">{accents.map(accent => <button type="button" key={accent} aria-label={`强调色 ${accent}`} aria-pressed={draft.accent === accent} className={`accent-dot ${draft.accent === accent ? 'selected' : ''}`} style={{ background: accent }} onClick={() => patch({ accent })} />)}<label className="custom-accent" title="自定义强调色"><input type="color" aria-label="自定义强调色" value={draft.accent} onChange={e => patch({ accent: e.target.value })} /><span>自定义</span></label></div>
             </section>

@@ -23,6 +23,8 @@ import (
 type Settings struct {
 	Theme              string            `json:"theme"`
 	UIStyle            string            `json:"uiStyle"`
+	UIFont             string            `json:"uiFont"`
+	UIFontWeight       string            `json:"uiFontWeight"`
 	Accent             string            `json:"accent"`
 	Animations         bool              `json:"animations"`
 	EditorFontSize     int               `json:"editorFontSize"`
@@ -137,6 +139,22 @@ func validUIStyle(value string) bool {
 		return false
 	}
 }
+func validUIFont(value string) bool {
+	switch value {
+	case "source-han", "wenkai", "system":
+		return true
+	default:
+		return false
+	}
+}
+func validUIFontWeight(value string) bool {
+	switch value {
+	case "thin", "light", "regular", "bold", "heavy":
+		return true
+	default:
+		return false
+	}
+}
 func validNoteWidth(value string) bool {
 	switch value {
 	case "default", "medium", "large":
@@ -146,7 +164,7 @@ func validNoteWidth(value string) bool {
 	}
 }
 func defaults() Settings {
-	return Settings{Theme: "system", UIStyle: "sage", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true}
+	return Settings{Theme: "system", UIStyle: "sage", UIFont: "source-han", UIFontWeight: "regular", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true}
 }
 func newID() string { var b [12]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func revision(content []byte) string {
@@ -221,6 +239,12 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 	}
 	if !validNoteWidth(s.state.Settings.NoteWidth) {
 		s.state.Settings.NoteWidth = defaults().NoteWidth
+	}
+	if !validUIFont(s.state.Settings.UIFont) {
+		s.state.Settings.UIFont = defaults().UIFont
+	}
+	if !validUIFontWeight(s.state.Settings.UIFontWeight) {
+		s.state.Settings.UIFontWeight = defaults().UIFontWeight
 	}
 	if _, err = s.safePath(s.state.Settings.AssetsDir); err != nil {
 		return nil, err

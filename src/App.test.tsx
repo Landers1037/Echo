@@ -47,7 +47,7 @@ vi.mock('motion/react', async () => {
   return { MotionConfig: ({ children }: { children: React.ReactNode }) => children, AnimatePresence: ({ children }: { children: React.ReactNode }) => children, motion: { div: Div, button: Button } }
 })
 
-const settings: Settings = { theme: 'light', uiStyle: 'sage', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true }
+const settings: Settings = { theme: 'light', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true }
 type Write = { path: string; content: string; revision: string; force?: boolean }
 type Batch = { paths: string[]; tags: string[]; group: string; revisions: Record<string, string> }
 type Call = { method: string; path: string; body?: unknown }
@@ -847,6 +847,64 @@ describe('App appearance settings', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     expect(document.documentElement).toHaveAttribute('data-style', 'sage')
     expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#72967b')
+  })
+
+  it('falls back to Source Han Sans when the stored font is invalid', async () => {
+    const server = createServer([], [], { uiFont: 'comic' as Settings['uiFont'] })
+    await openApp(server)
+    expect(document.documentElement).toHaveAttribute('data-font', 'source-han')
+  })
+
+  it('defaults to Source Han Sans and persists WenKai or the system font', async () => {
+    const server = createServer()
+    await openApp(server)
+    expect(document.documentElement).toHaveAttribute('data-font', 'source-han')
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('tab', { name: '霞鹜文楷' }))
+    expect(document.documentElement).toHaveAttribute('data-font', 'wenkai')
+    expect(screen.getByRole('tab', { name: '霞鹜文楷' })).toHaveAttribute('aria-selected', 'true')
+    expect(server.calls.filter(call => call.path === '/api/settings' && call.method === 'PUT')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(document.documentElement).toHaveAttribute('data-font', 'source-han')
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('tab', { name: '系统字体' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+    expect(server.savedSettings()).toMatchObject({ uiFont: 'system' })
+    expect(JSON.parse(localStorage.getItem('echo:settings')!)).toMatchObject({ uiFont: 'system' })
+    expect(document.documentElement).toHaveAttribute('data-font', 'system')
+
+    cleanup()
+    localStorage.removeItem('echo:settings')
+    await openApp(server)
+    expect(document.documentElement).toHaveAttribute('data-font', 'system')
+  })
+
+  it('previews font weight and persists the saved choice', async () => {
+    const server = createServer([], [], { uiFontWeight: 'black' as Settings['uiFontWeight'] })
+    await openApp(server)
+    expect(document.documentElement).toHaveAttribute('data-font-weight', 'regular')
+    cleanup()
+
+    const saved = createServer()
+    await openApp(saved)
+    expect(document.documentElement).toHaveAttribute('data-font-weight', 'regular')
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('tab', { name: '极粗', exact: true }))
+    expect(document.documentElement).toHaveAttribute('data-font-weight', 'heavy')
+    expect(screen.getByRole('tab', { name: '极粗', exact: true })).toHaveAttribute('aria-selected', 'true')
+    expect(saved.calls.filter(call => call.path === '/api/settings' && call.method === 'PUT')).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(document.documentElement).toHaveAttribute('data-font-weight', 'regular')
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('tab', { name: '细', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+    expect(saved.savedSettings()).toMatchObject({ uiFontWeight: 'light' })
+    expect(JSON.parse(localStorage.getItem('echo:settings')!)).toMatchObject({ uiFontWeight: 'light' })
+    expect(document.documentElement).toHaveAttribute('data-font-weight', 'light')
   })
 })
 

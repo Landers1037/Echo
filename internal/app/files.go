@@ -732,6 +732,18 @@ func (s *Store) updateSettings(settings Settings) error {
 	if !validNoteWidth(settings.NoteWidth) {
 		return fmt.Errorf("无效笔记宽度")
 	}
+	if settings.UIFont == "" {
+		settings.UIFont = "source-han"
+	}
+	if !validUIFont(settings.UIFont) {
+		return fmt.Errorf("无效界面字体")
+	}
+	if settings.UIFontWeight == "" {
+		settings.UIFontWeight = "regular"
+	}
+	if !validUIFontWeight(settings.UIFontWeight) {
+		return fmt.Errorf("无效字体粗细")
+	}
 	if settings.Shortcuts == nil {
 		settings.Shortcuts = map[string]string{}
 	}
