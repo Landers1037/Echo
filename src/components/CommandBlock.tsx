@@ -140,6 +140,8 @@ export function CommandBlock({ title, commands, exporting = false }: { title?: s
     abortRef.current = controller
     busyRef.current = true
     setBusy(true)
+    setOutputs([])
+    setLineState({})
     try {
       for (const index of indexes) {
         if (controller.signal.aborted) break
@@ -165,8 +167,7 @@ export function CommandBlock({ title, commands, exporting = false }: { title?: s
 
   if (exporting) {
     return <div className="echo-command echo-command--static">
-      {title ? <div className="echo-command-title">{title}</div> : null}
-      <div className="echo-command-lines">
+      <div className="echo-command-screen">
         {lines.map((line, index) => <div className="echo-command-line" key={`${index}-${line}`}>
           <span className="echo-command-prompt" aria-hidden="true">$</span>
           <code className="echo-command-text">{line}</code>
@@ -175,37 +176,33 @@ export function CommandBlock({ title, commands, exporting = false }: { title?: s
     </div>
   }
 
-  return <div className="echo-command" role="region" aria-label={title || '命令框'}>
-    <div className="echo-command-bar">
-      <div className="echo-command-title">{title || '命令框'}</div>
-      <span className="echo-command-status">{busy ? '正在运行' : `${lines.length} 条命令`}</span>
+  return <div className={`echo-command${busy ? ' is-busy' : ''}`} role="region" aria-label={title || '命令框'}>
+    <div className="echo-command-chrome">
+      <span className="echo-command-lights" aria-hidden="true"><i /><i /><i /></span>
       <div className="echo-command-actions">
+        <button type="button" className="echo-command-chrome-button" onClick={clearOutput} disabled={busy || outputs.length === 0}><Trash2 size={12} />清空输出</button>
         {busy
-          ? <button type="button" className="button" onClick={stop}><Square size={13} />停止</button>
-          : <button type="button" className="button primary" onClick={() => void runLines(lines.map((_, index) => index))} disabled={!lines.length}><Play size={13} />全部运行</button>}
+          ? <button type="button" className="echo-command-chrome-button" onClick={stop}><Square size={12} />停止</button>
+          : <button type="button" className="echo-command-chrome-button is-primary" onClick={() => void runLines(lines.map((_, index) => index))} disabled={!lines.length}><Play size={12} />全部运行</button>}
       </div>
     </div>
-    <div className="echo-command-lines">
-      {lines.length === 0 && <p className="echo-command-empty">没有可运行的命令。</p>}
-      {lines.map((line, index) => {
-        const status = lineState[index] || 'idle'
-        return <div className="echo-command-line" key={`${index}-${line}`}>
-          <span className="echo-command-prompt" aria-hidden="true">{index + 1}</span>
-          <code className="echo-command-text">{line}</code>
-          <span className={`echo-command-line-state${status === 'idle' ? '' : ` is-${status}`}`}>{status === 'running' ? <LoaderCircle size={12} className="spin" /> : null}{statusLabel[status]}</span>
-          <button type="button" className="echo-command-run" aria-label={`运行第 ${index + 1} 行`} disabled={busy} onClick={() => void runLines([index])}><Play size={13} />运行</button>
-        </div>
-      })}
-    </div>
-    <div className="echo-command-output" aria-live="polite">
-      <div className="echo-command-output-bar">
-        <strong>输出</strong>
-        <button type="button" className="button" onClick={clearOutput} disabled={busy || outputs.length === 0}><Trash2 size={13} />清空输出</button>
+    <div className="echo-command-screen">
+      <div className="echo-command-lines">
+        {lines.length === 0 && <p className="echo-command-empty"><span className="echo-command-prompt">$</span>没有可运行的命令</p>}
+        {lines.map((line, index) => {
+          const status = lineState[index] || 'idle'
+          return <div className={`echo-command-line${status === 'idle' ? '' : ` is-${status}`}`} key={`${index}-${line}`}>
+            <span className="echo-command-prompt" aria-hidden="true">$</span>
+            <code className="echo-command-text">{line}</code>
+            {status !== 'idle' && <span className={`echo-command-line-state is-${status}`}>{status === 'running' ? <LoaderCircle size={12} className="spin" /> : null}{statusLabel[status]}</span>}
+            <button type="button" className="echo-command-run" aria-label={`运行第 ${index + 1} 行`} disabled={busy} onClick={() => void runLines([index])}><Play size={12} /></button>
+          </div>
+        })}
       </div>
-      {outputs.length === 0
-        ? <p className="echo-command-empty">运行命令后，结果会显示在这里。</p>
-        : outputs.map(entry => <article className={entry.allowed ? 'echo-command-entry' : 'echo-command-entry is-blocked'} key={entry.id}>
+      {outputs.length > 0 && <div className="echo-command-log" aria-live="polite">
+        {outputs.map(entry => <article className={entry.allowed ? 'echo-command-entry' : 'echo-command-entry is-blocked'} key={entry.id}>
           <header>
+            <span className="echo-command-prompt" aria-hidden="true">$</span>
             <code>{entry.command}</code>
             {entry.error
               ? <span>{entry.error}</span>
@@ -216,6 +213,7 @@ export function CommandBlock({ title, commands, exporting = false }: { title?: s
           {entry.stdout ? <pre>{entry.stdout}</pre> : null}
           {entry.stderr ? <pre className="stderr">{entry.stderr}</pre> : null}
         </article>)}
+      </div>}
     </div>
   </div>
 }

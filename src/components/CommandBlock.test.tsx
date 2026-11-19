@@ -22,6 +22,7 @@ describe('CommandBlock', () => {
     })
     render(<CommandBlock title="构建" commands={['echo hello-echo', '   ', 'git status']} />)
     expect(screen.getByRole('region', { name: '构建' })).toBeInTheDocument()
+    expect(screen.queryByText('构建')).not.toBeInTheDocument()
     expect(screen.getByText('echo hello-echo')).toBeInTheDocument()
     expect(screen.getByText('git status')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '运行第 1 行' }))
@@ -31,8 +32,22 @@ describe('CommandBlock', () => {
     expect(screen.getByText('完成')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '清空输出' }))
     expect(screen.queryByText('hello-echo')).not.toBeInTheDocument()
-    expect(screen.getByText('运行命令后，结果会显示在这里。')).toBeInTheDocument()
+    expect(screen.queryByText('命令框')).not.toBeInTheDocument()
     expect(screen.queryByText('完成')).not.toBeInTheDocument()
+  })
+
+  it('replaces the previous result on the next run', async () => {
+    apiMock.mockImplementation(async (_path, options) => {
+      const body = JSON.parse(String(options?.body)) as { command: string }
+      return result(body.command, { stdout: body.command === 'echo first' ? 'first-out' : 'second-out' })
+    })
+    render(<CommandBlock commands={['echo first', 'echo second']} />)
+    fireEvent.click(screen.getByRole('button', { name: '运行第 1 行' }))
+    expect(await screen.findByText('first-out')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '运行第 2 行' }))
+    expect(await screen.findByText('second-out')).toBeInTheDocument()
+    expect(screen.queryByText('first-out')).not.toBeInTheDocument()
+    expect(screen.getAllByText('完成')).toHaveLength(1)
   })
 
   it('stops the sequence when a later command fails or is blocked', async () => {
