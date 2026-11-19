@@ -6,6 +6,7 @@ import { exportNotes } from './export'
 import type { Note, Settings, TreeEntry } from './types'
 import { keyFromEvent } from './shortcuts'
 import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
+import { readShareTarget } from './shareLink'
 
 vi.mock('./components/Editor', () => ({
   Editor: ({ value, onChange, fontSize }: { value: string; onChange: (value: string) => void; fontSize: number }) => <textarea className="cm-editor" aria-label="笔记源码" style={{ fontSize }} value={value} onChange={event => onChange(event.target.value)} />,
@@ -275,7 +276,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn((media: string) => ({ matches: false, media, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })))
   vi.stubGlobal('EventSource', class { onmessage = null; addEventListener() {} close() {} })
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState(null, '', '/') })
 
 async function openApp(server: ReturnType<typeof createServer>) {
   vi.stubGlobal('fetch', server.fetch)
@@ -486,6 +487,7 @@ describe('App note navigation', () => {
     expect(screen.getByRole('tablist', { name: '编辑模式' }).nextElementSibling).toBe(fullscreen)
     expect(fullscreen.nextElementSibling).toBe(focus)
     expect(focus.nextElementSibling).toBe(toggle)
+    expect(toggle.nextElementSibling).toBe(screen.getByRole('button', { name: '分享' }))
     expect(screen.queryByRole('navigation', { name: '笔记导航' })).not.toBeInTheDocument()
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -604,6 +606,99 @@ describe('App note navigation', () => {
     expect(screen.queryByRole('button', { name: '1 级标题：初始笔记' })).not.toBeInTheDocument()
     fireEvent.change(screen.getByRole('textbox', { name: '笔记源码' }), { target: { value: '## 新标题' } })
     expect(screen.getByRole('button', { name: '2 级标题：新标题' })).not.toHaveAttribute('aria-current')
+  })
+})
+
+describe('note share links', () => {
+  function clipboard(writeText: (text: string) => Promise<void>) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  }
+
+  it('copies a link for the open note beside the navigation button', async () => {
+    const server = createServer([sampleNote('另一篇.md', '# 另一篇\n')])
+    await openApp(server)
+    fireEvent.click(screen.getByRole('button', { name: named('另一篇') }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '笔记源码' })).toHaveValue('# 另一篇\n'))
+    const writeText = vi.fn(async () => {})
+    clipboard(writeText)
+    fireEvent.click(screen.getByRole('button', { name: '分享' }))
+    const dialog = await screen.findByRole('dialog', { name: '分享笔记' })
+    const link = (within(dialog).getByLabelText('分享链接') as HTMLInputElement).value
+    expect(readShareTarget(link)).toEqual({ repo: 'D:\\EchoNotes', note: '另一篇.md' })
+    expect(link.startsWith(`${window.location.origin}/?`)).toBe(true)
+    expect(writeText).toHaveBeenCalledWith(link)
+    expect(await screen.findByText('分享链接已复制。')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '复制链接' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it('keeps the link visible when the clipboard cannot be written', async () => {
+    await openApp(createServer())
+    clipboard(async () => { throw new Error('denied') })
+    fireEvent.click(screen.getByRole('button', { name: '分享' }))
+    const dialog = await screen.findByRole('dialog', { name: '分享笔记' })
+    expect(readShareTarget((within(dialog).getByLabelText('分享链接') as HTMLInputElement).value)?.note).toBe('测试.md')
+    expect(await screen.findByText('无法写入剪贴板，请手动复制链接。')).toBeInTheDocument()
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it('opens the shared note in the current repository and drops the parameters', async () => {
+    const note = '项目/另一篇.md'
+    window.history.pushState(null, '', `/?repo=${encodeURIComponent('D:\\EchoNotes')}&note=${encodeURIComponent(note)}`)
+    localStorage.setItem('echo:last-note', '测试.md')
+    const server = createServer([sampleNote(note, '# 分享目标\n')])
+    vi.stubGlobal('fetch', server.fetch)
+    render(<App />)
+    expect(await screen.findByRole('textbox', { name: '笔记源码' })).toHaveValue('# 分享目标\n')
+    expect(window.location.search).toBe('')
+    const switched = server.calls.find(call => call.path === '/api/repositories/switch')
+    expect(switched?.body).toEqual({ path: 'D:\\EchoNotes' })
+    expect(server.calls.filter(call => call.path === '/api/repositories/switch')).toHaveLength(1)
+  })
+
+  it('falls back when the shared note is gone', async () => {
+    window.history.pushState(null, '', `/?repo=${encodeURIComponent('D:\\EchoNotes')}&note=${encodeURIComponent('缺失.md')}`)
+    localStorage.setItem('echo:last-note', '另一篇.md')
+    const server = createServer([sampleNote('另一篇.md', '# 另一篇\n')])
+    vi.stubGlobal('fetch', server.fetch)
+    render(<App />)
+    expect(await screen.findByRole('textbox', { name: '笔记源码' })).toHaveValue('# 另一篇\n')
+    expect(await screen.findByText('分享链接中的笔记不存在。')).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+  })
+
+  it('ignores a share link that does not point at a markdown note', async () => {
+    window.history.pushState(null, '', `/?repo=${encodeURIComponent('D:\\EchoNotes')}&note=${encodeURIComponent('../secret.md')}`)
+    const server = createServer()
+    await openApp(server)
+    expect(server.calls.some(call => call.path === '/api/repositories/switch')).toBe(false)
+    expect(window.location.search).toContain('note=')
+  })
+
+  it('switches repository before opening a note from another notebook', async () => {
+    const reload = vi.fn()
+    const search = `?repo=${encodeURIComponent('D:\\Archive')}&note=${encodeURIComponent('归档.md')}`
+    vi.stubGlobal('location', { href: `http://localhost:3000/${search}`, origin: 'http://localhost:3000', pathname: '/', search, hash: '', hostname: 'localhost', port: '3000', protocol: 'http:', reload })
+    localStorage.setItem('echo:last-note', '测试.md')
+    const server = createServer()
+    vi.stubGlobal('fetch', server.fetch)
+    render(<App />)
+    await waitFor(() => expect(reload).toHaveBeenCalled())
+    expect(server.calls.find(call => call.path === '/api/repositories/switch')?.body).toEqual({ path: 'D:\\Archive' })
+    expect(server.calls.some(call => call.path === '/api/notes')).toBe(false)
+    expect(localStorage.getItem('echo:last-note')).toBeNull()
+    expect(search).toContain('repo=')
+  })
+
+  it('stays in the current repository when the shared folder cannot be opened', async () => {
+    window.history.pushState(null, '', `/?repo=${encodeURIComponent('D:\\Missing')}&note=${encodeURIComponent('归档.md')}`)
+    const server = createServer()
+    vi.stubGlobal('fetch', server.fetch)
+    render(<App />)
+    expect(await screen.findByRole('textbox', { name: '笔记源码' })).toHaveValue('# 初始笔记\n')
+    expect(await screen.findByText('无法打开分享链接：无法访问仓库目录')).toBeInTheDocument()
+    expect(window.location.search).toBe('')
   })
 })
 

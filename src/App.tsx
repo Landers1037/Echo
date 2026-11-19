@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent as ReactDragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MotionConfig, AnimatePresence, motion } from 'motion/react'
-import { PanelLeft, ChevronRight, Download, Bell, Sun, Moon, Check, Cloud, LoaderCircle, FileText, FileType, Plus, FolderOpen, FolderPlus, Tag, MoreHorizontal, Pencil, ArrowRightLeft, Trash2, Unlink, X, AlertTriangle, RotateCcw, Copy, CheckCheck, BookOpen, ListTree, Maximize2, Focus, PenTool, Bot, Workflow, Highlighter, Eye, EyeOff, History, Info, GitCompare } from 'lucide-react'
+import { PanelLeft, ChevronRight, Download, Bell, Sun, Moon, Check, Cloud, LoaderCircle, FileText, FileType, Plus, FolderOpen, FolderPlus, Tag, MoreHorizontal, Pencil, ArrowRightLeft, Trash2, Unlink, X, AlertTriangle, RotateCcw, Copy, CheckCheck, BookOpen, ListTree, Maximize2, Focus, PenTool, Bot, Workflow, Highlighter, Eye, EyeOff, History, Info, GitCompare, Share2 } from 'lucide-react'
 import { api, apiURL, ApiError, json, query } from './api'
-import type { Note, NoteSummary, TreeEntry, Settings, SettingsPreview, Task, Reminder, TrashEntry, Drawing, DocumentMeta, Plan, PlanDraft, CustomTask, CustomTaskDraft, AgentConfig, AgentConfigInput, AnnotationList, NoteVersion, VersionRepoStatus, LibraryDocumentType } from './types'
+import type { Note, NoteSummary, TreeEntry, Settings, SettingsPreview, Task, Reminder, TrashEntry, Drawing, DocumentMeta, Plan, PlanDraft, CustomTask, CustomTaskDraft, AgentConfig, AgentConfigInput, AnnotationList, NoteVersion, VersionRepoStatus, LibraryDocumentType, RepositoryList } from './types'
 import { Sidebar } from './components/Sidebar'
 import { RepoSwitcher } from './components/RepoSwitcher'
 import { Logo } from './components/Logo'
@@ -42,6 +42,7 @@ import { OfficePreview } from './components/OfficePreview'
 import { HtmlPreview } from './components/HtmlPreview'
 import { collectOfficePaths, isHtmlPath, isHtmlTreeType, isLibraryDocumentPath, isLibraryDocumentTreeType } from './office'
 import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
+import { clearShareLocation, copyShareLink, readShareTarget, shareURL } from './shareLink'
 
 const uiStyleIds: Settings['uiStyle'][] = ['sage', 'paper', 'mono', 'soft', 'glass', 'ink']
 const uiFontIds: Settings['uiFont'][] = ['source-han', 'wenkai', 'system']
@@ -147,6 +148,7 @@ export default function App() {
   const [filterTags, setFilterTags] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [dialog, setDialog] = useState<'settings' | 'categories' | 'classification' | 'export' | 'trash' | 'reminders' | 'repositories' | 'note-versions' | 'about' | null>(null)
+  const [shareLink, setShareLink] = useState<string | null>(null)
   const [manage, setManage] = useState<{ path: string; type: 'folder' | 'note' | 'drawing' | LibraryDocumentType } | null>(null)
   const [officePath, setOfficePath] = useState<string | null>(null)
   const [manageVisible, setManageVisible] = useState<boolean | null>(null)
@@ -377,6 +379,23 @@ export default function App() {
     mounted.current = true
     void (async () => {
       try {
+        let share = readShareTarget(window.location.href)
+        if (share) {
+          try {
+            const switched = await api<RepositoryList>('/repositories/switch', json('POST', { path: share.repo }))
+            if (!mounted.current) return
+            if (switched.switched) {
+              leaveRepositoryRef.current()
+              return
+            }
+            clearShareLocation()
+          } catch (error) {
+            if (!mounted.current) return
+            clearShareLocation()
+            toast(`无法打开分享链接：${(error as Error).message}`, true)
+            share = null
+          }
+        }
         const [loaded, agentLoaded] = await Promise.all([api<Settings>('/settings'), api<AgentConfig>('/agent/config').catch(() => null)])
         if (!mounted.current) return
         setAgentConfig(agentLoaded)
@@ -399,7 +418,10 @@ export default function App() {
         if (!unchanged) applyTabs(open)
         pruneTempMarkdownStorage(tabsRef.current)
         const last = localStorage.getItem('echo:last-note')
-        const path = list.find(item => item.path === last)?.path || list[0]?.path
+        const fallback = list.find(item => item.path === last)?.path || list[0]?.path
+        const shared = share && list.some(item => item.path === share.note) ? share.note : ''
+        if (share && !shared) toast('分享链接中的笔记不存在。', true)
+        const path = shared || fallback
         if (path) await loadNote(path, false)
       } catch (e) { setFatal((e as Error).message) } finally { setLoading(false) }
     })()
@@ -776,6 +798,19 @@ export default function App() {
       return next
     })
   }
+  async function shareCurrentNote() {
+    const current = noteRef.current
+    if (!current) return
+    const list = await api<RepositoryList>('/repositories')
+    const url = shareURL(window.location.href, list.current, current.path)
+    setShareLink(url)
+    try {
+      await copyShareLink(url)
+      toast('分享链接已复制。')
+    } catch {
+      toast('无法写入剪贴板，请手动复制链接。', true)
+    }
+  }
   const annotations = useAnnotations(note?.path, toast)
   useEffect(() => { if (mode !== 'preview') annotations.closeTool() }, [mode, annotations.closeTool])
   useEffect(() => {
@@ -804,7 +839,7 @@ export default function App() {
       {view === 'note' && visibleTabs.length > 0 && <NoteTabs tabs={visibleTabs} active={tempMdPath || officePath || note?.path || ''} dirty={Boolean(dirty && !officePath && !tempMdPath)} getTabLabel={path => isTempMarkdownPath(path) ? tempMarkdownLabel(path) : undefined} getTabTitle={path => isTempMarkdownPath(path) ? `临时预览 · ${readTempMarkdown(path)?.name || tempMarkdownLabel(path)}` : undefined} onSelect={path => { if (path === (tempMdPath || officePath || noteRef.current?.path)) return; run(() => isTempMarkdownPath(path) ? openTempMarkdown(path) : isLibraryDocumentPath(path) ? openOffice(path) : loadNote(path)) }} onClose={path => run(() => closeTab(path))} />}
       {selectedCount > 0 && <div className="selection-bar"><span>已选择 {selectedCount} 篇笔记</span><button onClick={() => openClassification(true)}>批量设置分类</button><button onClick={() => { setExportNotePath(null); setExportScope('selected'); setDialog('export') }}>导出所选</button><button className="icon-button" aria-label="取消选择" onClick={() => setSelected([])}><X size={14} /></button></div>}
       {view === 'note' ? tempFile ? <TempMarkdownPreview key={tempFile.id} file={tempFile} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} animations={settings.animations} onClose={() => run(() => closeTab(tempMarkdownPath(tempFile.id)))} /> : officePath ? (isHtmlPath(officePath) ? <HtmlPreview key={officePath} path={officePath} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} /> : <OfficePreview key={officePath} path={officePath} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} />) : note ? <div className="note-workspace"><section className="note-heading"><div className="note-title-row"><NoteTitle key={note.path} title={note.title || note.path.replace(/\.md$/i, '')} onSave={saveNoteTitle} /><div className="note-title-actions">{settings.versionRepoEnabled && versionRepoReady && <NoteVersionSelect versions={noteVersions} currentId={activeVersionId} onSelect={id => run(() => restoreNoteVersion(id))} />}<button className="icon-button" aria-label="笔记操作" onClick={() => setManage({ path: note.path, type: 'note' })}><MoreHorizontal size={19} /></button></div></div><div className="note-meta"><button className="meta-button" onClick={() => openClassification()}><FolderOpen size={13} />{note.metadata.group || '未分组'}<ChevronRight size={11} /></button><span className="meta-divider" />{note.metadata.tags.map(tag => <button className="tag" key={tag} onClick={() => setFilterTags(filterTags.includes(tag) ? filterTags.filter(t => t !== tag) : [...filterTags, tag])}># {tag}</button>)}<button className="tag-add" onClick={() => openClassification()}><Plus size={12} />{note.metadata.tags.length ? '编辑标签' : '添加标签'}</button></div>{note.metadataError && <p className="form-error">文件头格式有误：{note.metadataError}。请在源码中修复后修改分类。</p>}</section>
-        <div className="mode-bar"><div className="mode-tabs" role="tablist" aria-label="编辑模式"><button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}><span>〈/〉</span>源码</button><button role="tab" aria-selected={mode === 'preview'} className={mode === 'preview' ? 'active' : ''} onClick={() => setMode('preview')}><BookOpen size={13} />预览</button></div><button ref={fullscreenButton} type="button" className="outline-toggle" aria-label="全屏预览" onClick={() => setFullscreenPreview(true)}><Maximize2 size={15} />全屏</button><button ref={focusButton} type="button" className="outline-toggle" aria-label="聚焦" aria-pressed={focusMode} onClick={() => setFocusMode(open => !open)}><Focus size={15} />聚焦</button>{mode === 'preview' && <button type="button" className="outline-toggle" aria-label="标注" aria-expanded={annotations.toolOpen} onClick={() => { void annotations.toggleTool().catch(() => {}) }}><Highlighter size={15} />标注</button>}<button ref={outlineButton} type="button" className="outline-toggle" aria-label="导航" aria-expanded={outlineOpen} aria-controls="note-outline" onClick={() => setOutlineOpen(open => !open)}><ListTree size={15} />导航</button></div>
+        <div className="mode-bar"><div className="mode-tabs" role="tablist" aria-label="编辑模式"><button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}><span>〈/〉</span>源码</button><button role="tab" aria-selected={mode === 'preview'} className={mode === 'preview' ? 'active' : ''} onClick={() => setMode('preview')}><BookOpen size={13} />预览</button></div><button ref={fullscreenButton} type="button" className="outline-toggle" aria-label="全屏预览" onClick={() => setFullscreenPreview(true)}><Maximize2 size={15} />全屏</button><button ref={focusButton} type="button" className="outline-toggle" aria-label="聚焦" aria-pressed={focusMode} onClick={() => setFocusMode(open => !open)}><Focus size={15} />聚焦</button>{mode === 'preview' && <button type="button" className="outline-toggle" aria-label="标注" aria-expanded={annotations.toolOpen} onClick={() => { void annotations.toggleTool().catch(() => {}) }}><Highlighter size={15} />标注</button>}<button ref={outlineButton} type="button" className="outline-toggle" aria-label="导航" aria-expanded={outlineOpen} aria-controls="note-outline" onClick={() => setOutlineOpen(open => !open)}><ListTree size={15} />导航</button><button type="button" className="outline-toggle" aria-label="分享" title="生成分享链接" onClick={() => run(shareCurrentNote)}><Share2 size={15} />分享</button></div>
         <div className="note-body">
           {outlineOpen && <NoteOutline key={note.path} content={content} onNavigate={navigateHeading} onClose={closeOutline} />}
           <div className={`note-content${settings.sourceSplitPreview && mode === 'source' ? ' split-preview' : ''}`}>
@@ -829,6 +864,7 @@ export default function App() {
     {dialog === 'export' && <Modal title="导出笔记" onClose={() => { if (!busy) setDialog(null) }}><label className="field-label" htmlFor={exportNotePath ? undefined : 'export-scope'}>{exportNotePath ? '导出笔记' : '导出范围'}</label>{exportNotePath ? <p className="field-help">{exportNotePath}</p> : <Select id="export-scope" value={exportScope} onChange={value => setExportScope(value as typeof exportScope)} options={[{ value: 'current', label: '当前笔记', disabled: !note }, { value: 'selected', label: '所选笔记（' + selected.length + ' 篇）', disabled: !selected.length }, { value: 'filtered', label: '当前分组 / 标签 / 搜索结果（' + filtered.length + ' 篇）' }]} />}<label className="field-label">导出格式</label><div className="export-options">{([['md', 'Markdown', '原始 .md 文件，不含图片资源'], ['bundle', 'Markdown 资源包', '保留目录和元数据，包含本地图片'], ['html', 'HTML 网页', '独立网页，内嵌本地图片与高亮样式'], ['pdf', 'PDF 文档', '专用打印排版，浏览器另存为 PDF'], ['docx', 'Word 文档', '可编辑的 .docx，多篇打包为 ZIP']] as const).map(([value, label, help]) => <button key={value} className={`export-format ${exportFormat === value ? 'selected' : ''}`} onClick={() => setExportFormat(value)} disabled={value === 'md' && exportPaths.length !== 1}><FileText size={19} /><span><strong>{label}</strong><small>{help}</small></span>{exportFormat === value && <Check size={16} />}</button>)}</div><p className="field-help">将导出 {exportPaths.length} 篇笔记。导出前自动保存；外链图片需要联网显示。</p><div className="modal-actions"><button className="button" disabled={busy} onClick={() => setDialog(null)}>取消</button><button className="button primary" disabled={busy || !exportPaths.length || (exportFormat === 'md' && exportPaths.length !== 1)} onClick={() => run(doExport)}>{busy ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{busy ? '准备导出…' : '开始导出'}</button></div></Modal>}
     {dialog === 'trash' && <Modal title="回收站" onClose={() => setDialog(null)} wide><p className="field-help">移除的笔记和文件夹保留在这里，恢复时不会覆盖同名文件。</p><div className="category-list">{trash.map(item => <div className="category-row" key={item.id}><div><strong>{item.path}</strong><small>{new Date(item.deletedAt).toLocaleString('zh-CN')}</small></div><button className="button" onClick={() => run(async () => { await api('/trash/restore', json('POST', { id: item.id })); setTrash(await api<TrashEntry[]>('/trash')); await refresh(); toast('已恢复。') })}><RotateCcw size={14} />恢复</button></div>)}{!trash.length && <div className="tasks-empty"><Trash2 size={24} /><p>回收站是空的</p></div>}</div></Modal>}
     {dialog === 'about' && <Modal title="关于 Echo" onClose={() => setDialog(null)}><div className="about-dialog"><Logo /><div><h3>Echo</h3><p className="field-help">构建版本 {buildVersion || '…'}</p></div></div><p className="field-help">留一点空间，给新的想法。</p><div className="modal-actions"><button type="button" className="button primary" onClick={() => setDialog(null)}>关闭</button></div></Modal>}
+    {shareLink && <Modal title="分享笔记" onClose={() => setShareLink(null)}><p className="field-help">链接由当前笔记仓库和文件路径确定，同一篇笔记始终得到同一条链接。在本机浏览器中打开后，会进入对应仓库并打开这篇笔记。</p><label className="field-label" htmlFor="share-link">分享链接</label><textarea id="share-link" className="share-link" readOnly rows={3} value={shareLink} onFocus={event => event.currentTarget.select()} /><div className="modal-actions"><button type="button" className="button" onClick={() => setShareLink(null)}>关闭</button><button type="button" className="button primary" onClick={() => run(async () => { await copyShareLink(shareLink); toast('分享链接已复制。') })}><Copy size={14} />复制链接</button></div></Modal>}
     {dialog === 'reminders' && <Modal title="提醒中心" onClose={() => setDialog(null)} wide><div className="setting-row"><p className="field-help">网页打开时显示通知，关闭期间的到期计划在重新打开后补提醒。</p><button className="button" onClick={() => run(async () => { if (!('Notification' in window)) { toast('此浏览器不支持系统通知。', true); return } const permission = await Notification.requestPermission(); toast(permission === 'granted' ? '已开启浏览器通知。' : '未开启系统通知，应用内提醒仍然有效。') })}><Bell size={14} />开启浏览器通知</button></div><div className="category-list">{reminders.slice().reverse().map(item => { const plan = plans.find(entry => entry.id === item.planId); const detail = plan ? planScheduleLabel(plan) : item.notePath || '计划提醒'; return <button className="reminder-row" key={item.id} onClick={() => { setView('plans'); setDialog(null) }}><Bell size={16} /><span><strong>{item.text}</strong><small>{detail} · {new Date(item.due).toLocaleString('zh-CN')}</small></span><ChevronRight size={14} /></button> })}{!reminders.length && <div className="tasks-empty"><Bell size={25} /><p>还没有到期提醒</p></div>}</div></Modal>}
     {conflict && <Modal title="笔记存在版本冲突" onClose={() => setConflict(null)} wide><p className="field-help">磁盘上的笔记已变化。你的草稿仍保存在浏览器中，请选择如何处理。</p><div className="conflict-grid"><div className="conflict-column"><strong>当前草稿</strong><pre>{content}</pre></div><div className="conflict-column"><strong>磁盘版本</strong><pre>{conflict.content}</pre></div></div><div className="modal-actions wrap"><button className="button" onClick={() => run(async () => { const disk = conflict; const path = `${disk.path.replace(/\.md$/i, '')}-草稿-${Date.now()}.md`; await api('/notes', json('POST', { path, content: contentRef.current })); localStorage.removeItem(draftKey(disk.path)); setConflict(null); conflictRef.current = null; acceptNote(disk); await refresh(); toast('草稿已另存为新笔记，当前显示磁盘版本。') })}><Copy size={14} />另存草稿副本</button><button className="button" onClick={() => { localStorage.removeItem(draftKey(conflict.path)); acceptNote(conflict); setConflict(null); conflictRef.current = null }}>使用磁盘版本</button><button className="button danger" onClick={() => run(async () => { await saveActive(true); setConflict(null); conflictRef.current = null; toast('已用草稿覆盖磁盘版本。') })}>覆盖磁盘版本</button></div></Modal>}
     {drawing && (/\.drawio$/i.test(drawing.path)
