@@ -27,7 +27,7 @@
 - **最近仓库**：最多保存 5 个，按最近打开时间排序，保存在用户配置目录的 `Echo/repositories.json`。可以重命名显示名称（最多 80 字、不能包含换行），可以移除记录（不能移除当前仓库，也不会删除目录）。
 - **切换流程**：
   1. 前端 `prepareRepositorySwitch`：中断 Agent → 保存当前笔记 → 保存正在编辑的绘图。
-  2. `POST /api/repositories/switch`（填写路径）或 `POST /api/repositories/pick`（弹出系统文件夹选择框；Windows 用 PowerShell 调起 WinForms `FolderBrowserDialog`，macOS 用 osascript，Linux 用 zenity）。
+  2. `POST /api/repositories/switch`（填写路径）或 `POST /api/repositories/pick`（弹出系统文件夹选择框；Windows 用 `IFileOpenDialog`，macOS 用 osascript，Linux 用 zenity。关闭切换窗口会取消正在打开的选择器）。
   3. 后端打开新的 Store，启动后台轮询，关闭旧 Store 的轮询和 Agent，广播 `switched`。
   4. 所有标签页收到 `switched` 后清除本仓库的 localStorage 会话并重新加载页面。**不在切换后保存**，以免把旧仓库的笔记写进新仓库。
 - **打开本地目录**：`POST /api/storage/open` 在系统文件管理器中打开当前笔记库根目录。

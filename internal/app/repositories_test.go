@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -276,13 +277,13 @@ func TestRepositoryHTTPPickAndDelete(t *testing.T) {
 	}
 	h := NewHandler(ws, false).(*handler)
 	before := ws.Root()
-	h.pickFolder = func() (string, bool, error) { return "", true, nil }
+	h.pickFolder = func(context.Context) (string, bool, error) { return "", true, nil }
 	rr := request(t, h, "POST", "/api/repositories/pick", map[string]any{})
 	if rr.Code != http.StatusOK || !bytes.Contains(rr.Body.Bytes(), []byte(`"canceled":true`)) || !sameRepository(ws.Root(), before) {
 		t.Fatalf("cancel: %d %s root %s", rr.Code, rr.Body.String(), ws.Root())
 	}
 	other := t.TempDir()
-	h.pickFolder = func() (string, bool, error) { return other, false, nil }
+	h.pickFolder = func(context.Context) (string, bool, error) { return other, false, nil }
 	rr = request(t, h, "POST", "/api/repositories/pick", map[string]any{})
 	var picked RepositoryList
 	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &picked) != nil || !picked.Switched || !sameRepository(picked.Current, other) {

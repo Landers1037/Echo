@@ -51,3 +51,34 @@ func TestWindowsDirectoryOpenPropagatesShellFailure(t *testing.T) {
 		t.Fatal("invalid directory was accepted")
 	}
 }
+
+func TestFolderDialogOptionsSelectsOneExistingDirectory(t *testing.T) {
+	got := folderDialogOptions(^uint32(0))
+	for _, flag := range []uint32{fosPickFolders, fosForceFileSystem, fosPathMustExist, fosNoChangeDir} {
+		if got&flag == 0 {
+			t.Fatalf("missing folder flag %#x in %#x", flag, got)
+		}
+	}
+	if got&fosAllowMultiSelect != 0 || got&fosFileMustExist != 0 {
+		t.Fatalf("dialog still requires a file or allows multiple folders: %#x", got)
+	}
+	kept := folderDialogOptions(0)
+	if kept != fosPickFolders|fosForceFileSystem|fosPathMustExist|fosNoChangeDir {
+		t.Fatalf("options: %#x", kept)
+	}
+}
+
+func TestFolderPickResultTreatsCancelAsCanceled(t *testing.T) {
+	canceled, err := folderPickResult(hresultCancelled)
+	if !canceled || err != nil {
+		t.Fatalf("cancel: canceled=%v err=%v", canceled, err)
+	}
+	canceled, err = folderPickResult(0)
+	if canceled || err != nil {
+		t.Fatalf("success: canceled=%v err=%v", canceled, err)
+	}
+	canceled, err = folderPickResult(0x80004005)
+	if canceled || err == nil || !strings.Contains(err.Error(), "80004005") {
+		t.Fatalf("failure: canceled=%v err=%v", canceled, err)
+	}
+}

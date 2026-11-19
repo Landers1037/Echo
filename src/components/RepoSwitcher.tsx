@@ -56,16 +56,28 @@ export function RepoSwitcher({ onClose, onPrepare, onSwitched }: Props) {
     finally { setBusy(false); setStatus('') }
   }
 
+  const pickAbort = useRef<AbortController | null>(null)
+  useEffect(() => () => { pickAbort.current?.abort() }, [])
+
   async function pick() {
+    const controller = new AbortController()
+    pickAbort.current?.abort()
+    pickAbort.current = controller
     setBusy(true); setStatus('正在打开文件夹选择器…'); setError('')
     try {
       await onPrepare()
-      const result = await api<RepositoryList>('/repositories/pick', json('POST', {}))
-      if (result.canceled) return
+      if (controller.signal.aborted) return
+      const result = await api<RepositoryList>('/repositories/pick', { ...json('POST', {}), signal: controller.signal })
+      if (controller.signal.aborted || result.canceled) return
       if (result.switched) { onSwitched(); return }
       apply(result)
-    } catch (cause) { setError((cause as Error).message) }
-    finally { setBusy(false); setStatus('') }
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      setError((cause as Error).message)
+    } finally {
+      if (pickAbort.current === controller) pickAbort.current = null
+      if (!controller.signal.aborted) { setBusy(false); setStatus('') }
+    }
   }
 
   async function remove(path: string) {

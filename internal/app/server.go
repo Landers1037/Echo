@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,7 @@ type handler struct {
 	remote        bool
 	web           http.Handler
 	openDirectory func(string) error
-	pickFolder    func() (string, bool, error)
+	pickFolder    func(context.Context) (string, bool, error)
 }
 
 func NewHandler(ws *Workspace, dev bool) http.Handler {
@@ -1022,7 +1023,7 @@ func (h *handler) repositories(w http.ResponseWriter, r *http.Request) error {
 		}
 	case "/api/repositories/pick":
 		if r.Method == "POST" {
-			folder, canceled, err := h.pickFolder()
+			folder, canceled, err := h.pickFolder(r.Context())
 			if err != nil {
 				return err
 			}

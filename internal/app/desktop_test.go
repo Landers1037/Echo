@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,27 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestFolderPickerRejectsASecondDialog(t *testing.T) {
+	unlock, canceled, err := lockFolderPicker(context.Background())
+	if unlock == nil || canceled || err != nil {
+		t.Fatalf("lock: unlock=%v canceled=%v err=%v", unlock != nil, canceled, err)
+	}
+	defer unlock()
+	folder, canceled, err := pickFolderOnDesktop(context.Background())
+	if folder != "" || canceled || err == nil || !strings.Contains(err.Error(), "已经打开") {
+		t.Fatalf("second picker: folder=%q canceled=%v err=%v", folder, canceled, err)
+	}
+}
+
+func TestFolderPickerHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	folder, canceled, err := pickFolderOnDesktop(ctx)
+	if folder != "" || !canceled || err != nil {
+		t.Fatalf("canceled picker: folder=%q canceled=%v err=%v", folder, canceled, err)
+	}
+}
 
 func TestDirectoryOpenerKeepsPathAsOneArgument(t *testing.T) {
 	for _, test := range []struct {

@@ -1,9 +1,32 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"sync"
 )
+
+// folderPickMu keeps a single system folder dialog open. A second request
+// returns an error instead of stacking another modal behind the browser.
+var folderPickMu sync.Mutex
+
+// lockFolderPicker reserves the dialog. A canceled context is reported as a
+// user cancel so closing the page does not surface an error. The returned
+// unlock function is nil when the pick should not continue.
+func lockFolderPicker(ctx context.Context) (func(), bool, error) {
+	if ctx.Err() != nil {
+		return nil, true, nil
+	}
+	if !folderPickMu.TryLock() {
+		return nil, false, fmt.Errorf("文件夹选择器已经打开")
+	}
+	if ctx.Err() != nil {
+		folderPickMu.Unlock()
+		return nil, true, nil
+	}
+	return folderPickMu.Unlock, false, nil
+}
 
 func directoryOpener(goos, directory string) (string, []string, error) {
 	switch goos {
