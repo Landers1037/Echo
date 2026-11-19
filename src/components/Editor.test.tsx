@@ -106,6 +106,16 @@ describe('editor formatting shortcuts', () => {
     expect(String(onChange.mock.calls.at(-1)?.[0])).toContain('![架构](../图表/架构.drawio)')
   })
 
+  it('inserts a command block from the toolbar', () => {
+    const onChange = vi.fn()
+    render(<Editor {...props} value="正文" onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: '插入命令框' }))
+    const next = String(onChange.mock.calls.at(-1)?.[0])
+    expect(next).toContain(':::command[命令框]')
+    expect(next).toContain('echo "Hello Echo"')
+    expect(next).toContain(':::')
+  })
+
   it('inserts an HTML reference returned by the picker', async () => {
     const onChange = vi.fn()
     const onHtmlReference = vi.fn(async () => '![演示](../demos/小球.html)')
@@ -161,6 +171,17 @@ describe('editor context menu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '普通卡片' }))
     expect(editor.state.doc.toString()).toContain(':::card[卡片标题]')
     expect(editor.state.doc.toString()).toContain(':::')
+  })
+
+  it('inserts a command block from the insert submenu', () => {
+    render(<Editor {...props} value="" />)
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor')!)
+    if (!editor) throw new Error('编辑器尚未挂载')
+    fireEvent.contextMenu(editor.contentDOM, { clientX: 24, clientY: 24 })
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: '插入' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '命令框' }))
+    expect(editor.state.doc.toString()).toContain(':::command[命令框]')
+    expect(editor.state.doc.toString()).toContain('echo "Hello Echo"')
   })
 })
 

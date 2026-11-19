@@ -567,3 +567,17 @@ describe('echo card blocks', () => {
     expect(screen.getByText('页一')).toBeInTheDocument()
   })
 })
+
+describe('command blocks', () => {
+  it('renders a command directive with its raw lines and hides controls when exporting', () => {
+    const content = ':::command[构建]\necho ok\n# keep\n:::\n'
+    const { rerender } = render(<MarkdownView content={content} notePath="笔记.md" lineNumbers={false} />)
+    expect(screen.getByRole('region', { name: '构建' })).toBeInTheDocument()
+    expect(screen.getByText('echo ok')).toBeInTheDocument()
+    expect(screen.getByText('# keep')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '全部运行' })).toBeInTheDocument()
+    rerender(<MarkdownView content={content} notePath="笔记.md" lineNumbers={false} exporting />)
+    expect(screen.getByText('echo ok')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部运行' })).not.toBeInTheDocument()
+  })
+})

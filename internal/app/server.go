@@ -189,6 +189,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Command execution can take seconds. Dispatch it before the notebook lock so
+	// saving a note is not blocked, and only hold the lock long enough to copy policy.
+	if strings.HasPrefix(r.URL.Path, "/api/commands/") {
+		if err := h.commandRoutes(w, r); err != nil {
+			fail(w, err)
+		}
+		return
+	}
 	s := h.ws.current()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -530,13 +538,23 @@ func (h *handler) api(s *Store, w http.ResponseWriter, r *http.Request) error {
 		if method == "PUT" {
 			settings := s.state.Settings
 			previousShortcuts := settings.Shortcuts
-			// Decoding into an existing map merges keys, so clear it first and restore only when the request omits shortcuts.
+			previousBlacklist := append([]string{}, settings.CommandBlacklist...)
+			previousWhitelist := append([]string{}, settings.CommandWhitelist...)
+			// Decoding into an existing map or slice can merge into the live value, so detach these fields first.
 			settings.Shortcuts = nil
+			settings.CommandBlacklist = nil
+			settings.CommandWhitelist = nil
 			if err := decode(r, &settings); err != nil {
 				return err
 			}
 			if settings.Shortcuts == nil {
 				settings.Shortcuts = previousShortcuts
+			}
+			if settings.CommandBlacklist == nil {
+				settings.CommandBlacklist = previousBlacklist
+			}
+			if settings.CommandWhitelist == nil {
+				settings.CommandWhitelist = previousWhitelist
 			}
 			if err := s.updateSettings(settings); err != nil {
 				return err

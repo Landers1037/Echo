@@ -9,10 +9,11 @@ import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, ty
 import { NoteAiSession } from '../agent/editorSession'
 import { autocompletion } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
-import { Bold, Italic, Heading, Strikethrough, Underline, Quote, List, ListOrdered, ListTodo, Link, FileSymlink, ImagePlus, Shapes, Code, Code2, Table2, SquareStack, Undo2, Redo2, LoaderCircle, RefreshCw, X, Workflow, FileCode2 } from 'lucide-react'
+import { Bold, Italic, Heading, Strikethrough, Underline, Quote, List, ListOrdered, ListTodo, Link, FileSymlink, ImagePlus, Shapes, Code, Code2, Table2, SquareStack, Undo2, Redo2, LoaderCircle, RefreshCw, X, Workflow, FileCode2, Terminal } from 'lucide-react'
 import { undo, redo } from '@codemirror/commands'
 import { bindingFor, formatShortcut, shortcutBindings } from '../shortcuts'
 import { ECHO_CARD_TEMPLATES, type EchoCardKind } from '../remarkEchoCards'
+import { ECHO_COMMAND_TEMPLATE } from '../remarkEchoCommands'
 import { EditorContextMenu, type EditorContextMenuItem } from './EditorContextMenu'
 
 const cardInsertItems: { id: EchoCardKind; label: string }[] = [
@@ -493,6 +494,7 @@ export function Editor(props: EditorProps) {
       children: [
         { id: 'link', label: '链接', action: () => replaceSelection('[', '](https://)', '链接文字') },
         { id: 'table', label: '表格', action: () => insertText('\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |\n| 内容 | 内容 | 内容 |\n') },
+        { id: 'command', label: '命令框', action: () => insertText(ECHO_COMMAND_TEMPLATE) },
         { id: 'image', label: '图片', action: () => fileInput.current?.click() },
         { id: 'drawing', label: '绘图', action: () => { void insertDrawing() } },
         ...cardInsertItems.map(item => ({
@@ -533,6 +535,7 @@ export function Editor(props: EditorProps) {
     { id: 'drawing', icon: Shapes, title: '插入绘图', action: () => { void insertDrawing() } },
     { id: 'inlineCode', icon: Code, title: toolTitle('行内代码', 'inlineCode'), action: () => commands.current.inlineCode?.() },
     { id: 'codeBlock', icon: Code2, title: toolTitle('代码块', 'codeBlock'), action: () => commands.current.codeBlock?.() },
+    { id: 'command', icon: Terminal, title: '插入命令框', action: () => insertText(ECHO_COMMAND_TEMPLATE) },
     { id: 'table', icon: Table2, title: '插入表格', action: () => insertText('\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |\n| 内容 | 内容 | 内容 |\n') },
   ]
 

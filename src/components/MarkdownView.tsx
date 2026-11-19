@@ -12,6 +12,8 @@ import { apiURL } from '../api'
 import { NOTE_REF_TITLE } from '../noteReference'
 import type { TableEditAction } from '../markdownTable'
 import { remarkEchoCards } from '../remarkEchoCards'
+import { remarkEchoCommands } from '../remarkEchoCommands'
+import { commandBlockFromDivProps } from './CommandBlock'
 import { DrawingEmbed } from './Drawing'
 import { DrawioEmbed } from './Drawio'
 import { echoCardFromDivProps } from './EchoCards'
@@ -178,8 +180,8 @@ export function remarkUnderline() {
   return (tree: MarkdownNode) => { wrapUnderline(tree) }
 }
 
-const defaultRemarkPlugins = [remarkGfm, remarkFrontmatter, remarkDirective, remarkEchoCards, remarkUnderline]
-const breakRemarkPlugins = [remarkGfm, remarkBreaks, remarkFrontmatter, remarkDirective, remarkEchoCards, remarkUnderline]
+const defaultRemarkPlugins = [remarkGfm, remarkFrontmatter, remarkDirective, remarkEchoCards, remarkEchoCommands, remarkUnderline]
+const breakRemarkPlugins = [remarkGfm, remarkBreaks, remarkFrontmatter, remarkDirective, remarkEchoCards, remarkEchoCommands, remarkUnderline]
 
 function sourceHeading(tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5') {
   return ({ node, children, ...props }: ComponentPropsWithoutRef<'h1'> & ExtraProps) => createElement(tag, { ...props, 'data-heading-line': node?.position?.start.line, 'data-source-line': node?.position?.start.line, tabIndex: -1 }, children)
@@ -301,6 +303,8 @@ function MarkdownTable({ children, node }: ComponentPropsWithoutRef<'table'> & E
 
 function MarkdownDiv({ className, children, node: _node, ...props }: ComponentPropsWithoutRef<'div'> & ExtraProps) {
   const { exporting } = useMarkdownRender()
+  const command = commandBlockFromDivProps({ className, ...props }, exporting)
+  if (command) return command
   const card = echoCardFromDivProps({ className, ...props }, children, exporting)
   if (card) return card
   return <div className={className} {...props}>{children}</div>

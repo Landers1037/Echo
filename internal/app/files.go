@@ -755,6 +755,9 @@ func (s *Store) updateSettings(settings Settings) error {
 		return err
 	}
 	settings.ScanExcludes = excludes
+	if err = normalizeCommandSettings(&settings); err != nil {
+		return err
+	}
 	dir, err := cleanRelative(settings.AssetsDir)
 	if err != nil {
 		return err

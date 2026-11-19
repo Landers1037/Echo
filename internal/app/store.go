@@ -40,6 +40,8 @@ type Settings struct {
 	Shortcuts          map[string]string `json:"shortcuts"`
 	VersionRepoEnabled bool              `json:"versionRepoEnabled"`
 	AutoVersionDaily   bool              `json:"autoVersionDaily"`
+	CommandBlacklist   []string          `json:"commandBlacklist"`
+	CommandWhitelist   []string          `json:"commandWhitelist"`
 }
 type Note struct {
 	Path          string   `json:"path"`
@@ -164,7 +166,7 @@ func validNoteWidth(value string) bool {
 	}
 }
 func defaults() Settings {
-	return Settings{Theme: "system", UIStyle: "sage", UIFont: "source-han", UIFontWeight: "regular", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true}
+	return Settings{Theme: "system", UIStyle: "sage", UIFont: "source-han", UIFontWeight: "regular", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true, CommandBlacklist: defaultCommandBlacklist(), CommandWhitelist: []string{}}
 }
 func newID() string { var b [12]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func revision(content []byte) string {
@@ -245,6 +247,9 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 	}
 	if !validUIFontWeight(s.state.Settings.UIFontWeight) {
 		s.state.Settings.UIFontWeight = defaults().UIFontWeight
+	}
+	if err = normalizeCommandSettings(&s.state.Settings); err != nil {
+		return nil, err
 	}
 	if _, err = s.safePath(s.state.Settings.AssetsDir); err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ import { DrawingEmbed } from './components/Drawing'
 import { DrawioEmbed } from './components/Drawio'
 import { drawingKind, htmlKind, remarkUnderline } from './components/MarkdownView'
 import { remarkEchoCards } from './remarkEchoCards'
+import { remarkEchoCommands } from './remarkEchoCommands'
 import type { ExportSnapshot } from './types'
 
 const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -223,6 +224,7 @@ export async function noteToDocx(note: NoteSnapshot, { strictLineBreaks }: { str
     .use(remarkFrontmatter)
     .use(remarkDirective)
     .use(remarkEchoCards, { flatten: true })
+    .use(remarkEchoCommands, { flatten: true })
     .use(remarkUnderline)
     .use(() => async tree => {
       const root = tree as Root

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Monitor, Moon, Sun, Palette, Sparkles, NotebookPen, HardDrive, Keyboard, Bot, Link2, Cable, GitBranch } from 'lucide-react'
+import { Monitor, Moon, Sun, Palette, Sparkles, NotebookPen, HardDrive, Keyboard, Bot, Link2, Cable, GitBranch, Terminal } from 'lucide-react'
 import { setApiBase } from '../api'
 import { Modal, Switch } from './UI'
 import { StorageSettings } from './StorageSettings'
 import { VersionRepoSettings } from './VersionRepoSettings'
 import { AgentSettings } from './AgentSettings'
 import { ConnectionSettings, connectionChanged, connectionOrigin, loadConnectionDraft, type ConnectionDraft } from './ConnectionSettings'
+import { CommandSettings } from './CommandSettings'
 import type { AgentConfig, AgentConfigInput, NoteWidth, Settings, SettingsPreview, UIFont, UIFontWeight, UIStyle } from '../types'
 import { canonicalShortcut, findConflict, formatShortcut, isBindableShortcut, keyFromEvent, resolveShortcuts, shortcutActions, shortcutGroups, withShortcut } from '../shortcuts'
 import './SettingsPanel.css'
@@ -22,7 +23,7 @@ const uiStyles: { id: UIStyle; label: string; desc: string; accent: string; dark
 const uiFonts: { id: UIFont; label: string }[] = [{ id: 'source-han', label: '思源黑体' }, { id: 'wenkai', label: '霞鹜文楷' }, { id: 'system', label: '系统字体' }]
 const uiFontWeights: { id: UIFontWeight; label: string }[] = [{ id: 'thin', label: '极细' }, { id: 'light', label: '细' }, { id: 'regular', label: '默认' }, { id: 'bold', label: '粗' }, { id: 'heavy', label: '极粗' }]
 const noteWidths: { id: NoteWidth; label: string }[] = [{ id: 'default', label: '默认' }, { id: 'medium', label: '中' }, { id: 'large', label: '大' }]
-const sections = [{ id: 'appearance', label: '外观设置', icon: Palette }, { id: 'notes', label: '笔记设置', icon: NotebookPen }, { id: 'agent', label: 'Agent 设置', icon: Bot }, { id: 'connection', label: '对接配置', icon: Cable }, { id: 'shortcuts', label: '快捷键设置', icon: Keyboard }, { id: 'repository', label: '仓库设置', icon: GitBranch }, { id: 'storage', label: '存储设置', icon: HardDrive }] as const
+const sections = [{ id: 'appearance', label: '外观设置', icon: Palette }, { id: 'notes', label: '笔记设置', icon: NotebookPen }, { id: 'commands', label: '命令设置', icon: Terminal }, { id: 'agent', label: 'Agent 设置', icon: Bot }, { id: 'connection', label: '对接配置', icon: Cable }, { id: 'shortcuts', label: '快捷键设置', icon: Keyboard }, { id: 'repository', label: '仓库设置', icon: GitBranch }, { id: 'storage', label: '存储设置', icon: HardDrive }] as const
 
 export function SettingsPanel({ settings, systemDark, agent, onPreview, onSave, onSaveAgent, onClose, beforeStorageAction }: { settings: Settings; systemDark: boolean; agent: AgentConfig | null; onPreview: (appearance: SettingsPreview | null) => void; onSave: (settings: Settings) => Promise<void>; onSaveAgent: (config: AgentConfigInput) => Promise<void>; onClose: () => void; beforeStorageAction: () => Promise<void> }) {
   const [draft, setDraft] = useState(settings)
@@ -89,6 +90,7 @@ export function SettingsPanel({ settings, systemDark, agent, onPreview, onSave, 
             <section className="settings-section"><h4><Link2 size={15} />链接设置</h4><div className="setting-row"><div><strong>自动解析链接</strong><p>开启后，预览里的网页链接改为卡片，并在本地保存页面缩略图。再次打开直接使用缓存，只有点击刷新链接才会重新解析；抓取不到缩略图时，卡片只显示链接地址。</p></div><Switch label="自动解析链接" checked={draft.autoParseLinks} onChange={autoParseLinks => patch({ autoParseLinks })} /></div></section>
             <section className="settings-section"><h4>标签页</h4><div className="setting-row"><div><strong>多笔记 Tab</strong><p>同时打开多篇笔记，最多 10 个，超出时自动关闭最早打开的。</p></div><Switch label="多笔记 Tab" checked={draft.multiTabs} onChange={multiTabs => patch({ multiTabs })} /></div></section>
           </>}
+          {section === 'commands' && <CommandSettings blacklist={draft.commandBlacklist} whitelist={draft.commandWhitelist} onBlacklistChange={commandBlacklist => patch({ commandBlacklist })} onWhitelistChange={commandWhitelist => patch({ commandWhitelist })} />}
           {section === 'agent' && (agentDraft ? <AgentSettings draft={agentDraft} apiKey={agentKey} disabled={locked} onChange={patch => setAgentDraft(current => current ? { ...current, ...patch } : current)} onKeyChange={setAgentKey} /> : <p className="field-help">暂时无法读取 Agent 设置，其他设置仍可保存。</p>)}
           {section === 'connection' && <ConnectionSettings draft={connectionDraft} disabled={locked} onChange={setConnectionDraft} />}
           {section === 'shortcuts' && <ShortcutSettings shortcuts={draft.shortcuts ?? {}} disabled={locked} onChange={shortcuts => patch({ shortcuts })} />}

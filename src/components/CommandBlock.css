@@ -1,0 +1,28 @@
+.markdown-body .echo-command{margin:20px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow:hidden}
+.markdown-body .echo-command-bar,.markdown-body .echo-command-output-bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+.markdown-body .echo-command-title{flex:1;min-width:0;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.markdown-body .echo-command-status{flex-shrink:0;font-size:11px;color:var(--muted)}
+.markdown-body .echo-command-actions,.markdown-body .echo-command-output-bar{gap:6px}
+.markdown-body .echo-command-actions{display:flex;flex-shrink:0}
+.markdown-body .echo-command-actions .button,.markdown-body .echo-command-output-bar .button{padding:5px 10px;font-size:12px}
+.markdown-body .echo-command-lines{padding:6px 0}
+.markdown-body .echo-command-line{display:flex;align-items:flex-start;gap:8px;padding:4px 12px}
+.markdown-body .echo-command-prompt{flex-shrink:0;color:var(--muted);font:12px/1.7 var(--font-mono)}
+.markdown-body .echo-command-text{flex:1;min-width:0;font:12px/1.7 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.markdown-body .echo-command-line-state{flex-shrink:0;min-width:3.5em;font-size:11px;line-height:1.7;color:var(--muted);text-align:right}
+.markdown-body .echo-command-line-state.is-ok{color:#3d8b5f}
+.markdown-body .echo-command-line-state.is-error,.markdown-body .echo-command-line-state.is-blocked{color:#c8695b}
+.markdown-body .echo-command-run{flex-shrink:0;padding:2px 6px;color:var(--accent)}
+.markdown-body .echo-command-output{border-top:1px solid var(--border);background:var(--bg)}
+.markdown-body .echo-command-output-bar{border-bottom:0;color:var(--muted);font-size:12px}
+.markdown-body .echo-command-output-bar strong{color:var(--text);font-weight:600}
+.markdown-body .echo-command-output-bar .button{margin-left:auto}
+.markdown-body .echo-command-empty{padding:4px 12px 12px;color:var(--muted);font-size:12px}
+.markdown-body .echo-command-entry{padding:4px 12px 12px;border-top:1px solid var(--border)}
+.markdown-body .echo-command-entry header{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;font-size:12px}
+.markdown-body .echo-command-entry header code{font:12px/1.6 var(--font-mono);overflow-wrap:anywhere}
+.markdown-body .echo-command-entry header span{color:var(--muted)}
+.markdown-body .echo-command-entry.is-blocked header span{color:#c8695b}
+.markdown-body .echo-command-entry pre{margin:6px 0 0;padding:8px 10px;overflow:auto;background:var(--panel);border-radius:6px;white-space:pre-wrap;font:12px/1.6 var(--font-mono)}
+.markdown-body .echo-command-entry .stderr{color:#c8695b}
+.markdown-body .echo-command--static .echo-command-title{padding:8px 12px;border-bottom:1px solid var(--border);background:var(--panel)}

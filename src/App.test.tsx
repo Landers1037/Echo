@@ -5,6 +5,7 @@ import { displayedNoteTitle } from './noteTitle'
 import { exportNotes } from './export'
 import type { Note, Settings, TreeEntry } from './types'
 import { keyFromEvent } from './shortcuts'
+import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
 
 vi.mock('./components/Editor', () => ({
   Editor: ({ value, onChange, fontSize }: { value: string; onChange: (value: string) => void; fontSize: number }) => <textarea className="cm-editor" aria-label="笔记源码" style={{ fontSize }} value={value} onChange={event => onChange(event.target.value)} />,
@@ -47,7 +48,7 @@ vi.mock('motion/react', async () => {
   return { MotionConfig: ({ children }: { children: React.ReactNode }) => children, AnimatePresence: ({ children }: { children: React.ReactNode }) => children, motion: { div: Div, button: Button } }
 })
 
-const settings: Settings = { theme: 'light', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true }
+const settings: Settings = { theme: 'light', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
 type Write = { path: string; content: string; revision: string; force?: boolean }
 type Batch = { paths: string[]; tags: string[]; group: string; revisions: Record<string, string> }
 type Call = { method: string; path: string; body?: unknown }
@@ -1657,5 +1658,23 @@ describe('dragged markdown preview', () => {
     expect(tabs.getByRole('tab', { name: 'id-9' })).toBeInTheDocument()
     fireEvent.click(tabs.getByRole('tab', { name: 'id-9' }))
     expect(await screen.findByRole('region', { name: '预览 id-9.md' })).toHaveTextContent('# id-9')
+  })
+})
+
+describe('App command settings', () => {
+  it('saves the command whitelist and can restore the default blacklist', async () => {
+    const server = createServer()
+    await openApp(server)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '命令设置' }))
+    expect(screen.getByLabelText('拦截规则')).toHaveValue(DEFAULT_COMMAND_BLACKLIST.join('\n'))
+    fireEvent.change(screen.getByLabelText('拦截规则'), { target: { value: 'rm\ncustom-delete' } })
+    fireEvent.change(screen.getByLabelText('允许规则'), { target: { value: 'echo\ngit status' } })
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认黑名单' }))
+    expect(screen.getByLabelText('拦截规则')).toHaveValue(DEFAULT_COMMAND_BLACKLIST.join('\n'))
+    fireEvent.change(screen.getByLabelText('允许规则'), { target: { value: 'echo\ngit' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+    expect(server.savedSettings()).toMatchObject({ commandBlacklist: DEFAULT_COMMAND_BLACKLIST, commandWhitelist: ['echo', 'git'] })
   })
 })

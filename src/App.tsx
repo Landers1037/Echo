@@ -41,12 +41,17 @@ import { DrawioModal } from './components/Drawio'
 import { OfficePreview } from './components/OfficePreview'
 import { HtmlPreview } from './components/HtmlPreview'
 import { collectOfficePaths, isHtmlPath, isHtmlTreeType, isLibraryDocumentPath, isLibraryDocumentTreeType } from './office'
+import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
 
 const uiStyleIds: Settings['uiStyle'][] = ['sage', 'paper', 'mono', 'soft', 'glass', 'ink']
 const uiFontIds: Settings['uiFont'][] = ['source-han', 'wenkai', 'system']
 const uiFontWeightIds: Settings['uiFontWeight'][] = ['thin', 'light', 'regular', 'bold', 'heavy']
 const noteWidthIds: Settings['noteWidth'][] = ['default', 'medium', 'large']
-const defaults: Settings = { theme: 'system', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: true, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true }
+const defaults: Settings = { theme: 'system', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: true, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
+function stringList(value: unknown, fallback: string[]) {
+  if (!Array.isArray(value)) return [...fallback]
+  return value.filter((item): item is string => typeof item === 'string')
+}
 function completeSettings(value?: Partial<Settings> | null): Settings {
   const shortcuts = value?.shortcuts && typeof value.shortcuts === 'object' ? value.shortcuts : {}
   const uiStyle = uiStyleIds.includes(value?.uiStyle as Settings['uiStyle']) ? value!.uiStyle! : defaults.uiStyle
@@ -54,7 +59,9 @@ function completeSettings(value?: Partial<Settings> | null): Settings {
   const uiFontWeight = uiFontWeightIds.includes(value?.uiFontWeight as Settings['uiFontWeight']) ? value!.uiFontWeight! : defaults.uiFontWeight
   const noteWidth = noteWidthIds.includes(value?.noteWidth as Settings['noteWidth']) ? value!.noteWidth! : defaults.noteWidth
   const scanExcludes = Array.isArray(value?.scanExcludes) ? value.scanExcludes.filter((item): item is string => typeof item === 'string') : []
-  return { ...defaults, ...value, shortcuts, uiStyle, uiFont, uiFontWeight, noteWidth, scanExcludes, autoParseLinks: value?.autoParseLinks === true, versionRepoEnabled: value?.versionRepoEnabled === true, autoVersionDaily: value?.autoVersionDaily !== false }
+  const commandBlacklist = stringList(value?.commandBlacklist, DEFAULT_COMMAND_BLACKLIST)
+  const commandWhitelist = stringList(value?.commandWhitelist, [])
+  return { ...defaults, ...value, shortcuts, uiStyle, uiFont, uiFontWeight, noteWidth, scanExcludes, commandBlacklist, commandWhitelist, autoParseLinks: value?.autoParseLinks === true, versionRepoEnabled: value?.versionRepoEnabled === true, autoVersionDaily: value?.autoVersionDaily !== false }
 }
 const MAX_TABS = 10
 const tabsKey = 'echo:tabs'
