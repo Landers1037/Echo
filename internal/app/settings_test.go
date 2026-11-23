@@ -29,7 +29,7 @@ func TestEditorFontSizeLegacySettingsAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &settings); err != nil {
 		t.Fatal(err)
 	}
-	if rr.Code != 200 || settings.EditorFontSize != 14 || settings.Theme != "dark" || settings.Shortcuts == nil {
+	if rr.Code != 200 || settings.EditorFontSize != 14 || settings.MaxTabs != 10 || settings.Theme != "dark" || settings.Shortcuts == nil {
 		t.Fatalf("legacy settings: %d %+v", rr.Code, settings)
 	}
 	rr = request(t, h, "PUT", "/api/settings", map[string]any{"editorFontSize": 20})
@@ -267,8 +267,62 @@ func TestMultiTabsPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reopened.state.Settings.MultiTabs || reopened.state.Settings.EditorFontSize != 14 || reopened.state.Settings.Theme != "system" {
+	if !reopened.state.Settings.MultiTabs || reopened.state.Settings.MaxTabs != 10 || reopened.state.Settings.EditorFontSize != 14 || reopened.state.Settings.Theme != "system" {
 		t.Fatalf("multiTabs not persisted: %+v", reopened.state.Settings)
+	}
+}
+
+func TestMaxTabsValidationAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".echo"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".echo", "state.json"), []byte(`{"settings":{"theme":"dark","accent":"#9379b7","assetsDir":".assets"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.state.Settings.MaxTabs != 10 {
+		t.Fatalf("legacy maxTabs: %+v", s.state.Settings)
+	}
+	h := NewHandler(attachStore(s), false)
+	stateFile := filepath.Join(s.root, ".echo", "state.json")
+	before, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []any{0, 4, 101, -1, 12.5, "20"} {
+		rr := request(t, h, "PUT", "/api/settings", map[string]any{"maxTabs": size})
+		if rr.Code != 400 || s.state.Settings.MaxTabs != 10 {
+			t.Fatalf("accepted invalid maxTabs %v: %d %s", size, rr.Code, rr.Body.String())
+		}
+		after, readErr := os.ReadFile(stateFile)
+		if readErr != nil || !bytes.Equal(before, after) {
+			t.Fatalf("invalid maxTabs %v changed saved settings: %v", size, readErr)
+		}
+	}
+	rr := request(t, h, "PUT", "/api/settings", map[string]any{"maxTabs": 40})
+	if rr.Code != 200 || s.state.Settings.MaxTabs != 40 {
+		t.Fatalf("save maxTabs: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = request(t, h, "PUT", "/api/settings", map[string]any{"multiTabs": true})
+	if rr.Code != 200 || s.state.Settings.MaxTabs != 40 || !s.state.Settings.MultiTabs {
+		t.Fatalf("partial update cleared maxTabs: %+v", s.state.Settings)
+	}
+	for _, size := range []int{5, 100} {
+		rr = request(t, h, "PUT", "/api/settings", map[string]any{"maxTabs": size})
+		if rr.Code != 200 || s.state.Settings.MaxTabs != size {
+			t.Fatalf("rejected valid maxTabs %d: %d %s", size, rr.Code, rr.Body.String())
+		}
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.state.Settings.MaxTabs != 100 || !reopened.state.Settings.MultiTabs {
+		t.Fatalf("maxTabs not persisted: %+v", reopened.state.Settings)
 	}
 }
 

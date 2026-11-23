@@ -31,6 +31,7 @@ type Settings struct {
 	EditorLineNumbers  bool              `json:"editorLineNumbers"`
 	PreviewLineNumbers bool              `json:"previewLineNumbers"`
 	MultiTabs          bool              `json:"multiTabs"`
+	MaxTabs            int               `json:"maxTabs"`
 	SourceSplitPreview bool              `json:"sourceSplitPreview"`
 	StrictLineBreaks   bool              `json:"strictLineBreaks"`
 	AutoParseLinks     bool              `json:"autoParseLinks"`
@@ -172,7 +173,7 @@ func validNoteWidth(value string) bool {
 	}
 }
 func defaults() Settings {
-	return Settings{Theme: "system", UIStyle: "sage", UIFont: "source-han", UIFontWeight: "regular", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true, CommandBlacklist: defaultCommandBlacklist(), CommandWhitelist: []string{}}
+	return Settings{Theme: "system", UIStyle: "sage", UIFont: "source-han", UIFontWeight: "regular", Accent: "#72967b", Animations: true, EditorFontSize: 14, EditorLineNumbers: true, PreviewLineNumbers: false, MultiTabs: false, MaxTabs: 10, SourceSplitPreview: false, StrictLineBreaks: false, AutoParseLinks: false, NoteWidth: "default", AssetsDir: ".assets", ScanExcludes: []string{}, Shortcuts: map[string]string{}, VersionRepoEnabled: false, AutoVersionDaily: true, CommandBlacklist: defaultCommandBlacklist(), CommandWhitelist: []string{}}
 }
 func newID() string { var b [12]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 func revision(content []byte) string {
@@ -241,6 +242,9 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 	}
 	if s.state.Settings.EditorFontSize < 12 || s.state.Settings.EditorFontSize > 32 {
 		s.state.Settings.EditorFontSize = defaults().EditorFontSize
+	}
+	if s.state.Settings.MaxTabs < 5 || s.state.Settings.MaxTabs > 100 {
+		s.state.Settings.MaxTabs = defaults().MaxTabs
 	}
 	if !validUIStyle(s.state.Settings.UIStyle) {
 		s.state.Settings.UIStyle = defaults().UIStyle

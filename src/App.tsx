@@ -48,7 +48,7 @@ const uiStyleIds: Settings['uiStyle'][] = ['sage', 'paper', 'mono', 'soft', 'gla
 const uiFontIds: Settings['uiFont'][] = ['source-han', 'wenkai', 'system']
 const uiFontWeightIds: Settings['uiFontWeight'][] = ['thin', 'light', 'regular', 'bold', 'heavy']
 const noteWidthIds: Settings['noteWidth'][] = ['default', 'medium', 'large']
-const defaults: Settings = { theme: 'system', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: true, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
+const defaults: Settings = { theme: 'system', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: true, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, maxTabs: 10, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
 function stringList(value: unknown, fallback: string[]) {
   if (!Array.isArray(value)) return [...fallback]
   return value.filter((item): item is string => typeof item === 'string')
@@ -62,21 +62,34 @@ function completeSettings(value?: Partial<Settings> | null): Settings {
   const scanExcludes = Array.isArray(value?.scanExcludes) ? value.scanExcludes.filter((item): item is string => typeof item === 'string') : []
   const commandBlacklist = stringList(value?.commandBlacklist, DEFAULT_COMMAND_BLACKLIST)
   const commandWhitelist = stringList(value?.commandWhitelist, [])
-  return { ...defaults, ...value, shortcuts, uiStyle, uiFont, uiFontWeight, noteWidth, scanExcludes, commandBlacklist, commandWhitelist, autoParseLinks: value?.autoParseLinks === true, versionRepoEnabled: value?.versionRepoEnabled === true, autoVersionDaily: value?.autoVersionDaily !== false }
+  return { ...defaults, ...value, shortcuts, uiStyle, uiFont, uiFontWeight, noteWidth, scanExcludes, commandBlacklist, commandWhitelist, autoParseLinks: value?.autoParseLinks === true, versionRepoEnabled: value?.versionRepoEnabled === true, autoVersionDaily: value?.autoVersionDaily !== false, maxTabs: tabLimit(value?.maxTabs) }
 }
-const MAX_TABS = 10
+const defaultMaxTabs = 10
 const tabsKey = 'echo:tabs'
+function tabLimit(value: unknown) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 5 && value <= 100 ? value : defaultMaxTabs
+}
+function limitTabs(list: string[], max = defaultMaxTabs, keep?: string | null) {
+  const unique = list.filter((path, index) => list.indexOf(path) === index)
+  if (unique.length <= max) return unique.length === list.length ? list : unique
+  if (keep && unique.includes(keep)) {
+    const allowed = new Set(unique.filter(path => path !== keep).slice(-(max - 1)))
+    allowed.add(keep)
+    return unique.filter(path => allowed.has(path))
+  }
+  return unique.slice(-max)
+}
+function cachedSettings(): Settings { try { return completeSettings(JSON.parse(localStorage.getItem('echo:settings') || '{}')) } catch { return completeSettings() } }
 function readTabs(): string[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(tabsKey) || '[]')
     if (!Array.isArray(parsed)) return []
     const paths = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    return paths.filter((path, index) => paths.indexOf(path) === index).slice(-MAX_TABS)
+    return limitTabs(paths, tabLimit(cachedSettings().maxTabs))
   } catch { return [] }
 }
-function pushTab(list: string[], path: string) {
-  if (list.includes(path)) return list
-  return [...list, path].slice(-MAX_TABS)
+function pushTab(list: string[], path: string, max = defaultMaxTabs) {
+  return limitTabs(list.includes(path) ? list : [...list, path], max, path)
 }
 function affectsPath(path: string, item: string) { return path === item || path.startsWith(`${item}/`) }
 function retargetPath(path: string, from: string, to: string) {
@@ -102,7 +115,6 @@ function clearRepositorySession() {
   }
   keys.forEach(key => localStorage.removeItem(key))
 }
-function cachedSettings(): Settings { try { return completeSettings(JSON.parse(localStorage.getItem('echo:settings') || '{}')) } catch { return completeSettings() } }
 
 export default function App() {
   const [notes, setNotes] = useState<NoteSummary[]>([])
@@ -259,14 +271,15 @@ export default function App() {
     setSaveError('')
     localStorage.setItem('echo:last-note', next.path)
     tabMemory.current.set(next.path, { note: next, content, dirty: isDirty, conflict: nextConflict })
-    while (tabMemory.current.size > MAX_TABS) {
+    const max = tabLimit(settingsRef.current.maxTabs)
+    while (tabMemory.current.size > max) {
       const oldest = [...tabMemory.current.entries()].find(([key, value]) => key !== next.path && !value.dirty)?.[0]
         ?? [...tabMemory.current.keys()].find(key => key !== next.path)
       if (!oldest) break
       tabMemory.current.delete(oldest)
     }
     if (!settingsRef.current.multiTabs) return
-    applyTabs(pushTab(tabsRef.current, next.path))
+    applyTabs(pushTab(tabsRef.current, next.path, max))
   }
   writeDraftRef.current = (path, content, revision) => {
     window.clearTimeout(draftTimer.current)
@@ -425,7 +438,7 @@ export default function App() {
     setOfficePath(path)
     setView('note')
     setRevealEntry({ path })
-    if (settingsRef.current.multiTabs) applyTabs(pushTab(tabsRef.current, path))
+    if (settingsRef.current.multiTabs) applyTabs(pushTab(tabsRef.current, path, tabLimit(settingsRef.current.maxTabs)))
     if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
   }
   async function openTempMarkdown(path: string, save = true) {
@@ -444,7 +457,7 @@ export default function App() {
     setOfficePath(null)
     setTempMdPath(path)
     setView('note')
-    applyTabs(pushTab(tabsRef.current, path))
+    applyTabs(pushTab(tabsRef.current, path, tabLimit(settingsRef.current.maxTabs)))
     if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
   }
   async function importDroppedMarkdown(files: File[]) {
@@ -463,7 +476,7 @@ export default function App() {
       try {
         const created = createTempMarkdown(file.name, content)
         last = tempMarkdownPath(created.id)
-        applyTabs(pushTab(tabsRef.current, last))
+        applyTabs(pushTab(tabsRef.current, last, tabLimit(settingsRef.current.maxTabs)))
         opened += 1
       } catch (error) { toast(error instanceof Error ? error.message : '无法预览该 Markdown 文件。', true) }
     }
@@ -614,6 +627,17 @@ export default function App() {
   useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.dataset.style = appearance.uiStyle || 'sage'; document.documentElement.dataset.font = appearance.uiFont || 'source-han'; document.documentElement.dataset.fontWeight = appearance.uiFontWeight || 'regular'; document.documentElement.style.setProperty('--accent', appearance.accent) }, [dark, appearance.accent, appearance.uiStyle, appearance.uiFont, appearance.uiFontWeight])
   useEffect(() => { document.documentElement.dataset.animations = String(settings.animations); document.documentElement.dataset.noteWidth = settings.noteWidth; localStorage.setItem('echo:settings', JSON.stringify(settings)) }, [settings])
   useEffect(() => { localStorage.setItem(tabsKey, JSON.stringify(tabs)) }, [tabs])
+  useEffect(() => {
+    const max = tabLimit(settings.maxTabs)
+    const active = tempMdPathRef.current || officePath || noteRef.current?.path || null
+    if (tabsRef.current.length > max) applyTabs(limitTabs(tabsRef.current, max, active))
+    while (tabMemory.current.size > max) {
+      const oldest = [...tabMemory.current.entries()].find(([key, value]) => key !== active && !value.dirty)?.[0]
+        ?? [...tabMemory.current.keys()].find(key => key !== active)
+      if (!oldest) break
+      tabMemory.current.delete(oldest)
+    }
+  }, [settings.maxTabs, officePath, applyTabs])
   useEffect(() => { if (!dirty || conflict || conflictRef.current || agentPending) return; const id = setTimeout(() => { void saveActive().catch(() => {}) }, 800); return () => clearTimeout(id) }, [content, dirty, conflict, agentPending, saveActive])
   useEffect(() => {
     const before = (e: BeforeUnloadEvent) => {

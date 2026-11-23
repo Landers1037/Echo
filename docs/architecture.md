@@ -225,6 +225,7 @@ flowchart LR
     "editorLineNumbers": true,
     "previewLineNumbers": false,
     "multiTabs": false,
+    "maxTabs": 10,            // 5–100，多笔记 Tab 的数量上限
     "sourceSplitPreview": false,
     "strictLineBreaks": false,
     "noteWidth": "default",       // default | medium | large；预览正文最大宽度。default 跟随界面风格，medium 1200px，large 1600px
@@ -290,7 +291,7 @@ messages(id PK, conversation_id FK→conversations ON DELETE CASCADE, seq, role,
 | --- | --- |
 | `echo:draft:<path>` | 未保存草稿 `{content, revision}` |
 | `echo:last-note` | 上次打开的笔记 |
-| `echo:tabs` | 多标签页列表（最多 10 个） |
+| `echo:tabs` | 多标签页列表（数量不超过设置中的 `maxTabs`，默认 10，范围 5–100） |
 | `echo:settings` | 设置缓存（首屏避免闪烁） |
 | `echo:sidebar-width` / `echo:agent-width` | 侧栏宽度 |
 | `echo:agent-open` / `echo:agent-mode` / `echo:agent-conversation` | Agent 面板状态 |

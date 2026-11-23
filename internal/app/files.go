@@ -732,6 +732,9 @@ func (s *Store) updateSettings(settings Settings) error {
 	if settings.EditorFontSize < 12 || settings.EditorFontSize > 32 {
 		return fmt.Errorf("编辑器字体大小需要在 12–32 px 之间")
 	}
+	if settings.MaxTabs < 5 || settings.MaxTabs > 100 {
+		return fmt.Errorf("最大标签页数量需要在 5–100 之间")
+	}
 	if settings.NoteWidth == "" {
 		settings.NoteWidth = "default"
 	}

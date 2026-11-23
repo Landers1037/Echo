@@ -49,7 +49,7 @@ vi.mock('motion/react', async () => {
   return { MotionConfig: ({ children }: { children: React.ReactNode }) => children, AnimatePresence: ({ children }: { children: React.ReactNode }) => children, motion: { div: Div, button: Button } }
 })
 
-const settings: Settings = { theme: 'light', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
+const settings: Settings = { theme: 'light', uiStyle: 'sage', uiFont: 'source-han', uiFontWeight: 'regular', accent: '#72967b', animations: false, editorFontSize: 14, editorLineNumbers: true, previewLineNumbers: false, multiTabs: false, maxTabs: 10, sourceSplitPreview: false, strictLineBreaks: false, autoParseLinks: false, noteWidth: 'default', assetsDir: '.assets', scanExcludes: [], shortcuts: {}, versionRepoEnabled: false, autoVersionDaily: true, commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST], commandWhitelist: [] }
 type Write = { path: string; content: string; revision: string; force?: boolean }
 type Batch = { paths: string[]; tags: string[]; group: string; revisions: Record<string, string> }
 type Call = { method: string; path: string; body?: unknown }
@@ -1494,6 +1494,47 @@ describe('multi-note tabs', () => {
     expect(tabs.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['另一篇', '测试'])
     expect(tabs.getByRole('tab', { name: '另一篇' })).toHaveAttribute('aria-selected', 'true')
     expect(tabs.queryByRole('tab', { name: '缺失' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the current tab when the limit is lowered', async () => {
+    const extras = Array.from({ length: 6 }, (_, index) => sampleNote(`笔记${String(index + 2).padStart(2, '0')}.md`, `# ${index + 2}\n`))
+    const server = createServer(extras, [], { multiTabs: true })
+    await openApp(server)
+    for (const item of extras) {
+      fireEvent.click(screen.getByRole('button', { name: named(item.title) }))
+      expect(await screen.findByRole('heading', { name: item.title })).toBeInTheDocument()
+    }
+    expect(openTabs().getAllByRole('tab')).toHaveLength(7)
+    fireEvent.click(openTabs().getByRole('tab', { name: '测试' }))
+    expect(await screen.findByRole('heading', { name: '测试笔记' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '笔记设置' }))
+    const slider = screen.getByRole('slider', { name: '最大 Tab 数量' })
+    expect(slider).toHaveAttribute('min', '5')
+    expect(slider).toHaveAttribute('max', '100')
+    expect(slider).toHaveValue('10')
+    fireEvent.change(slider, { target: { value: '5' } })
+    expect(screen.getByText('同时打开多篇笔记，最多 5 个，超出时自动关闭最早打开的。')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+    const tabs = openTabs()
+    expect(tabs.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['测试', '笔记04', '笔记05', '笔记06', '笔记07'])
+    expect(tabs.getByRole('tab', { name: '测试' })).toHaveAttribute('aria-selected', 'true')
+    expect(server.savedSettings().maxTabs).toBe(5)
+  })
+
+  it('opens more than 10 tabs when the limit allows it', async () => {
+    const extras = Array.from({ length: 11 }, (_, index) => sampleNote(`笔记${String(index + 2).padStart(2, '0')}.md`, `# ${index + 2}\n`))
+    const server = createServer(extras, [], { multiTabs: true, maxTabs: 12 })
+    await openApp(server)
+    for (const item of extras) {
+      fireEvent.click(screen.getByRole('button', { name: named(item.title) }))
+      expect(await screen.findByRole('heading', { name: item.title })).toBeInTheDocument()
+    }
+    const tabs = openTabs()
+    expect(tabs.getAllByRole('tab')).toHaveLength(12)
+    expect(tabs.getByRole('tab', { name: '测试' })).toBeInTheDocument()
+    expect(tabs.getByRole('tab', { name: '笔记12' })).toHaveAttribute('aria-selected', 'true')
   })
 })
 
