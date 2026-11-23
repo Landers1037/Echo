@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent as ReactDragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MotionConfig, AnimatePresence, motion } from 'motion/react'
@@ -91,6 +91,7 @@ function neighborTab(list: string[], path: string, keep: (path: string) => boole
   return [...after, ...before].find(keep)
 }
 type Prompt = { title: string; label?: string; value?: string; description?: string; confirm?: string; danger?: boolean }
+type TabMemory = { note: Note; content: string; dirty: boolean; conflict: Note | null }
 type Toast = { id: number; text: string; error?: boolean }
 const draftKey = (path: string) => `echo:draft:${path}`
 function clearRepositorySession() {
@@ -191,10 +192,23 @@ export default function App() {
   const noteRef = useRef(note); noteRef.current = note
   const settingsRef = useRef(settings); settingsRef.current = settings
   const tabsRef = useRef(tabs); tabsRef.current = tabs
+  const tabMemory = useRef(new Map<string, TabMemory>())
+  const previewScrolls = useRef(new Map<string, number>())
+  const versionCache = useRef(new Map<string, NoteVersion[]>())
+  const saveQueues = useRef(new Map<string, Promise<void>>())
+  const switchGen = useRef(0)
+  const draftTimer = useRef(0)
+  const [switchingPath, setSwitchingPath] = useState<string | null>(null)
+  const [switchLoaderPath, setSwitchLoaderPath] = useState<string | null>(null)
+  const externalRefreshTimer = useRef<number | undefined>(undefined)
+  const suppressExternalUntil = useRef(0)
   const applyTabs = useCallback((next: string[]) => {
     if (next === tabsRef.current) return
     for (const path of tabsRef.current) {
       if (isTempMarkdownPath(path) && !next.includes(path)) removeTempMarkdown(path)
+    }
+    for (const path of tabMemory.current.keys()) {
+      if (!next.includes(path)) tabMemory.current.delete(path)
     }
     tabsRef.current = next
     setTabs(next)
@@ -230,11 +244,45 @@ export default function App() {
   const run = (action: () => Promise<unknown>) => { void action().catch(error => toast((error as Error).message, true)) }
   const ask = (p: Prompt) => new Promise<string | null>(resolve => { promptResolve.current = resolve; setPromptValue(p.value || ''); setPrompt(p) })
   const closePrompt = (value: string | null) => { setPrompt(null); promptResolve.current(value) }
-  const acceptNote = useCallback((next: Note) => {
-    noteRef.current = next; contentRef.current = next.content; dirtyRef.current = false; setNote(next); setContent(next.content); setDirty(false); setSaveError(''); localStorage.setItem('echo:last-note', next.path)
+  const showNoteRef = useRef<(next: Note, content: string, isDirty: boolean, nextConflict: Note | null) => void>(() => {})
+  const writeDraftRef = useRef<(path: string, content: string, revision: string) => void>(() => {})
+  const rememberActiveRef = useRef<() => void>(() => {})
+  showNoteRef.current = (next, content, isDirty, nextConflict) => {
+    noteRef.current = next
+    contentRef.current = content
+    dirtyRef.current = isDirty
+    conflictRef.current = nextConflict
+    setNote(next)
+    setContent(content)
+    setDirty(isDirty)
+    setConflict(nextConflict)
+    setSaveError('')
+    localStorage.setItem('echo:last-note', next.path)
+    tabMemory.current.set(next.path, { note: next, content, dirty: isDirty, conflict: nextConflict })
+    while (tabMemory.current.size > MAX_TABS) {
+      const oldest = [...tabMemory.current.entries()].find(([key, value]) => key !== next.path && !value.dirty)?.[0]
+        ?? [...tabMemory.current.keys()].find(key => key !== next.path)
+      if (!oldest) break
+      tabMemory.current.delete(oldest)
+    }
     if (!settingsRef.current.multiTabs) return
     applyTabs(pushTab(tabsRef.current, next.path))
-  }, [applyTabs])
+  }
+  writeDraftRef.current = (path, content, revision) => {
+    window.clearTimeout(draftTimer.current)
+    try { localStorage.setItem(draftKey(path), JSON.stringify({ content, revision })) }
+    catch { toast('本地草稿空间不足，请及时保存笔记。', true) }
+  }
+  rememberActiveRef.current = () => {
+    const current = noteRef.current
+    if (!current) return
+    if (previewRef.current) previewScrolls.current.set(current.path, previewRef.current.scrollTop)
+    tabMemory.current.set(current.path, { note: current, content: contentRef.current, dirty: dirtyRef.current, conflict: conflictRef.current })
+    if (dirtyRef.current) writeDraftRef.current(current.path, contentRef.current, current.revision)
+  }
+  const acceptNote = useCallback((next: Note) => {
+    showNoteRef.current(next, next.content, false, null)
+  }, [])
   const refresh = useCallback(async () => {
     const results = await Promise.all([api<NoteSummary[]>('/notes'), api<TreeEntry[]>('/tree'), api<string[]>('/groups'), api<string[]>('/tags'), api<Task[]>('/tasks'), api<Reminder[]>('/reminders'), api<Plan[]>('/plans'), api<CustomTask[]>('/custom-tasks')])
     if (!mounted.current) return { notes: [] as NoteSummary[], tree: [] as TreeEntry[] }
@@ -244,32 +292,69 @@ export default function App() {
     return { notes: notesList, tree: treeList }
   }, [])
   const saveActive = useCallback(async (force = false): Promise<void> => {
-    if (flight.current) { await flight.current; if (dirtyRef.current) return saveActive(force); return }
     const current = noteRef.current
     if (agentPendingRef.current || !current || !dirtyRef.current) return
-    if (conflictRef.current && !force) { setConflict(conflictRef.current); throw new Error('请先解决笔记版本冲突。') }
-    const snapshot = contentRef.current
-    const operation = (async () => {
-      setSaving(true); setSaveError('')
-      try {
-        const saved = await api<Note>('/notes', json('PUT', { path: current.path, content: snapshot, revision: current.revision, force }))
-        if (noteRef.current?.path === current.path) {
-          noteRef.current = saved; setNote(saved)
-          const stillDirty = contentRef.current !== snapshot
-          dirtyRef.current = stillDirty; setDirty(stillDirty)
-          if (!stillDirty) localStorage.removeItem(draftKey(current.path))
-          else localStorage.setItem(draftKey(current.path), JSON.stringify({ content: contentRef.current, revision: saved.revision }))
+    if (conflictRef.current && !force) { setConflict(conflictRef.current); return Promise.reject(new Error('请先解决笔记版本冲突。')) }
+    const path = current.path
+    let fallback: TabMemory = { note: current, content: contentRef.current, dirty: true, conflict: conflictRef.current }
+    const run = async () => {
+      while (mounted.current) {
+        const live = noteRef.current?.path === path
+        const mem = tabMemory.current.get(path) ?? fallback
+        const note = live && noteRef.current ? noteRef.current : mem.note
+        const snapshot = live ? contentRef.current : mem.content
+        const isDirty = live ? dirtyRef.current : mem.dirty || mem.content !== note.content
+        const conflict = live ? conflictRef.current : mem.conflict
+        if (!note || !isDirty) return
+        if (conflict && !force) {
+          if (live) { setConflict(conflict); conflictRef.current = conflict; throw new Error('请先解决笔记版本冲突。') }
+          return
         }
-        void refresh().catch(() => {})
-      } catch (err) {
-        setSaveError((err as Error).message)
-        if (err instanceof ApiError && err.status === 409 && err.data.current) { setConflict(err.data.current as Note); conflictRef.current = err.data.current as Note }
-        throw err
-      } finally { setSaving(false) }
-    })()
-    flight.current = operation
-    try { await operation } finally { flight.current = null }
-    if (dirtyRef.current && noteRef.current?.path === current.path) await saveActive(force)
+        writeDraftRef.current(path, snapshot, note.revision)
+        if (live) { setSaving(true); setSaveError('') }
+        try {
+          const saved = await api<Note>('/notes', json('PUT', { path, content: snapshot, revision: note.revision, force }))
+          if (!mounted.current) return
+          const stillLive = noteRef.current?.path === path
+          const latest = stillLive ? contentRef.current : (tabMemory.current.get(path)?.content ?? snapshot)
+          const stillDirty = latest !== snapshot
+          const keptConflict = stillDirty ? (stillLive ? conflictRef.current : tabMemory.current.get(path)?.conflict ?? null) : null
+          if (stillLive) {
+            noteRef.current = saved
+            setNote(saved)
+            dirtyRef.current = stillDirty
+            setDirty(stillDirty)
+            setSaveError('')
+            if (!stillDirty) { setConflict(null); conflictRef.current = null }
+          }
+          fallback = { note: saved, content: latest, dirty: stillDirty, conflict: keptConflict }
+          tabMemory.current.set(path, fallback)
+          if (!stillDirty) localStorage.removeItem(draftKey(path))
+          else writeDraftRef.current(path, latest, saved.revision)
+          suppressExternalUntil.current = Date.now() + 500
+          window.clearTimeout(externalRefreshTimer.current)
+          void refresh().catch(() => {})
+          if (!stillDirty) return
+        } catch (err) {
+          const stillLive = noteRef.current?.path === path
+          if (stillLive) setSaveError((err as Error).message)
+          if (err instanceof ApiError && err.status === 409 && err.data.current) {
+            const disk = err.data.current as Note
+            if (stillLive) { setConflict(disk); conflictRef.current = disk }
+            const existing = tabMemory.current.get(path)
+            if (existing) tabMemory.current.set(path, { ...existing, conflict: disk, dirty: true })
+          }
+          throw err
+        } finally {
+          if (noteRef.current?.path === path) setSaving(false)
+        }
+      }
+    }
+    const previous = saveQueues.current.get(path) ?? Promise.resolve()
+    const pending = previous.catch(() => {}).then(run)
+    saveQueues.current.set(path, pending.catch(() => {}))
+    flight.current = pending
+    try { await pending } finally { if (flight.current === pending) flight.current = null }
   }, [refresh])
   async function prepareRepositorySwitch() {
     agentInterrupt.current()
@@ -278,17 +363,62 @@ export default function App() {
   }
   const loadNote = useCallback(async (path: string, save = true) => {
     if (noteRef.current?.path !== path || agentPendingRef.current) agentInterrupt.current()
-    if (save) await saveActive()
-    const next = await api<Note>(`/notes?path=${query(path)}`)
+    const gen = ++switchGen.current
+    const leaving = noteRef.current
+    if (save && leaving && leaving.path !== path) {
+      rememberActiveRef.current()
+      if (dirtyRef.current) void saveActive().catch(error => { if (noteRef.current?.path === leaving.path) toast(error.message, true) })
+    } else if (save) {
+      await saveActive()
+      if (switchGen.current !== gen) return leaving
+    }
     setOfficePath(null)
     setTempMdPath(null)
-    acceptNote(next); setView('note'); if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
+    setView('note')
+    if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
+    const cached = leaving?.path === path ? undefined : tabMemory.current.get(path)
+    if (cached) {
+      showNoteRef.current(cached.note, cached.content, cached.dirty, cached.conflict)
+      setSwitchingPath(null)
+    } else if (leaving && leaving.path !== path) setSwitchingPath(path)
+    const next = await api<Note>(`/notes?path=${query(path)}`)
+    if (!mounted.current || switchGen.current !== gen) return next
+    setSwitchingPath(current => current === path ? null : current)
+    const mem = tabMemory.current.get(path)
+    const live = noteRef.current?.path === path
+    const isDirty = live ? dirtyRef.current : Boolean(mem?.dirty)
+    if (cached) {
+      if (isDirty) {
+        const baseRevision = (live ? noteRef.current?.revision : mem?.note.revision) || ''
+        if (baseRevision && baseRevision !== next.revision) {
+          if (live) { setConflict(next); conflictRef.current = next }
+          const current = tabMemory.current.get(path)
+          if (current) tabMemory.current.set(path, { ...current, conflict: next })
+        }
+        return next
+      }
+      if (live && (noteRef.current?.revision !== next.revision || contentRef.current !== next.content)) showNoteRef.current(next, next.content, false, null)
+      return next
+    }
     const stored = localStorage.getItem(draftKey(path))
-    if (stored) { try { const draft = JSON.parse(stored); if (draft.content !== next.content) { contentRef.current = draft.content; dirtyRef.current = true; setContent(draft.content); setDirty(true); if (draft.revision !== next.revision) { setConflict(next); conflictRef.current = next } else toast('已恢复未保存的本地草稿。') } else localStorage.removeItem(draftKey(path)) } catch { localStorage.removeItem(draftKey(path)) } }
+    if (stored) {
+      try {
+        const draft = JSON.parse(stored) as { content?: string; revision?: string }
+        if (typeof draft.content === 'string' && draft.content !== next.content) {
+          showNoteRef.current(next, draft.content, true, draft.revision !== next.revision ? next : null)
+          if (draft.revision === next.revision) toast('已恢复未保存的本地草稿。')
+          return next
+        }
+        localStorage.removeItem(draftKey(path))
+      } catch { localStorage.removeItem(draftKey(path)) }
+    }
+    showNoteRef.current(next, next.content, false, null)
     return next
-  }, [acceptNote, saveActive, setTempMdPath, toast])
+  }, [saveActive, setTempMdPath, toast])
   async function openOffice(path: string) {
-    await saveActive()
+    rememberActiveRef.current()
+    if (dirtyRef.current) void saveActive().catch(error => toast(error.message, true))
+    else await saveActive()
     if (flushDrawing.current) await flushDrawing.current()
     setDrawing(null)
     setTempMdPath(null)
@@ -300,7 +430,9 @@ export default function App() {
   }
   async function openTempMarkdown(path: string, save = true) {
     if (save) {
-      await saveActive()
+      rememberActiveRef.current()
+      if (dirtyRef.current) void saveActive().catch(error => toast(error.message, true))
+      else await saveActive()
       if (flushDrawing.current) await flushDrawing.current()
     }
     if (!readTempMarkdown(path)) {
@@ -426,8 +558,11 @@ export default function App() {
       } catch (e) { setFatal((e as Error).message) } finally { setLoading(false) }
     })()
     const events = new EventSource(apiURL('/api/events'))
-    let timer: number | undefined
-    const changed = () => { clearTimeout(timer); timer = window.setTimeout(() => refreshCurrent.current(), 250) }
+    const changed = () => {
+      if (Date.now() < suppressExternalUntil.current) return
+      window.clearTimeout(externalRefreshTimer.current)
+      externalRefreshTimer.current = window.setTimeout(() => refreshCurrent.current(), 250)
+    }
     // 切换完成后再保存会把旧笔记写进新仓库，因此这里只退出并重新加载。发起切换的窗口会先保存。
     events.onmessage = (event: MessageEvent) => {
       try {
@@ -440,13 +575,19 @@ export default function App() {
     const focus = () => refreshCurrent.current()
     window.addEventListener('focus', focus)
     const poll = window.setInterval(focus, 30000)
-    return () => { mounted.current = false; events.close(); clearTimeout(timer); clearInterval(poll); window.removeEventListener('focus', focus) }
+    return () => { mounted.current = false; events.close(); window.clearTimeout(externalRefreshTimer.current); clearInterval(poll); window.removeEventListener('focus', focus) }
   }, [applyTabs, refresh, loadNote])
   useEffect(() => {
     if (!note?.path || !versionRepoReady || !settings.versionRepoEnabled) { setNoteVersions([]); setActiveVersionId(''); return }
+    const cached = versionCache.current.get(note.path)
+    if (cached) {
+      setNoteVersions(cached)
+      setActiveVersionId(current => cached.some(item => item.id === current) ? current : (cached[0]?.id || ''))
+    }
     let canceled = false
     void api<NoteVersion[]>(`/note-versions?path=${query(note.path)}`).then(items => {
       if (canceled) return
+      versionCache.current.set(note.path, items)
       setNoteVersions(items)
       setActiveVersionId(current => items.some(item => item.id === current) ? current : (items[0]?.id || ''))
     }).catch(() => { if (!canceled) { setNoteVersions([]); setActiveVersionId('') } })
@@ -475,7 +616,11 @@ export default function App() {
   useEffect(() => { localStorage.setItem(tabsKey, JSON.stringify(tabs)) }, [tabs])
   useEffect(() => { if (!dirty || conflict || conflictRef.current || agentPending) return; const id = setTimeout(() => { void saveActive().catch(() => {}) }, 800); return () => clearTimeout(id) }, [content, dirty, conflict, agentPending, saveActive])
   useEffect(() => {
-    const before = (e: BeforeUnloadEvent) => { if (dirtyRef.current) { e.preventDefault(); e.returnValue = '' } }
+    const before = (e: BeforeUnloadEvent) => {
+      const current = noteRef.current
+      if (current && dirtyRef.current) writeDraftRef.current(current.path, contentRef.current, current.revision)
+      if (dirtyRef.current) { e.preventDefault(); e.returnValue = '' }
+    }
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); void saveActive().catch(err => toast(err.message, true)) }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setFocusMode(false); setSidebarOpen(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="搜索笔记"]')?.focus()) }
@@ -485,6 +630,20 @@ export default function App() {
     return () => { window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', key) }
   }, [saveActive, toast, focusMode, dialog, manage, drawing, fullscreenPreview])
   useEffect(() => { if (view !== 'note' || officePath || tempMdPath || !note) setFocusMode(false) }, [view, officePath, tempMdPath, note])
+  useEffect(() => {
+    if (!switchingPath) { setSwitchLoaderPath(null); return }
+    const id = window.setTimeout(() => setSwitchLoaderPath(switchingPath), 90)
+    return () => window.clearTimeout(id)
+  }, [switchingPath])
+  useEffect(() => {
+    if (!switchingPath) { setSwitchLoaderPath(null); return }
+    const id = window.setTimeout(() => setSwitchLoaderPath(switchingPath), 90)
+    return () => window.clearTimeout(id)
+  }, [switchingPath])
+  useLayoutEffect(() => {
+    if (!note?.path || !previewRef.current) return
+    previewRef.current.scrollTop = previewScrolls.current.get(note.path) ?? 0
+  }, [note?.path])
   useEffect(() => { if (tempMdPath && !readTempMarkdown(tempMdPath)) setTempMdPath(null) }, [tempMdPath, setTempMdPath])
   useEffect(() => { if (!search) { setSearchPaths(null); return } let canceled = false; const id = setTimeout(() => { void api<NoteSummary[]>(`/notes?q=${query(search)}`).then(list => { if (!canceled) setSearchPaths(list.map(n => n.path)) }).catch(() => {}) }, 180); return () => { canceled = true; clearTimeout(id) } }, [search, notes])
   const notified = useRef(new Set<string>())
@@ -498,7 +657,17 @@ export default function App() {
       if (claimed.length) { toast(`${claimed.length} 项计划已到提醒时间，可在右上角提醒中心查看。`); if ('Notification' in window && Notification.permission === 'granted') new Notification('Echo · 计划提醒', { body: claimed.length === 1 ? claimed[0].text : `${claimed.length} 项计划需要关注。`, tag: 'echo-reminders' }) }
     })()
   }, [reminders, toast])
-  const changeContent = (value: string) => { setContent(value); contentRef.current = value; setDirty(true); dirtyRef.current = true; setSaveError(''); if (noteRef.current) { try { localStorage.setItem(draftKey(noteRef.current.path), JSON.stringify({ content: value, revision: noteRef.current.revision })) } catch { toast('本地草稿空间不足，请及时保存笔记。', true) } } }
+  const changeContent = (value: string) => {
+    setContent(value); contentRef.current = value; setDirty(true); dirtyRef.current = true; setSaveError('')
+    const current = noteRef.current
+    if (!current) return
+    tabMemory.current.set(current.path, { note: current, content: value, dirty: true, conflict: conflictRef.current })
+    window.clearTimeout(draftTimer.current)
+    draftTimer.current = window.setTimeout(() => {
+      if (noteRef.current?.path !== current.path || contentRef.current !== value) return
+      writeDraftRef.current(current.path, value, noteRef.current.revision)
+    }, 300)
+  }
   function editTable(startLine: number, action: TableEditAction) {
     const next = applyTableEdit(contentRef.current, startLine, action)
     if (!next || next === contentRef.current) return
@@ -688,7 +857,7 @@ export default function App() {
     await refresh()
     toast('路径已更新。')
   }
-  function openClassification(batch = false) { run(async () => { await saveActive(); const current = noteRef.current; setClassBatch(batch); setClassTags(batch ? '' : current?.metadata.tags.join(', ') || ''); setClassGroup(batch ? '' : current?.metadata.group || ''); setDialog('classification') }) }
+  function openClassification(batch = false) { run(async () => { await saveActive(); const current = noteRef.current; setClassBatch(batch); setClassTags(batch ? '' : current?.metadata.tags?.join(', ') || ''); setClassGroup(batch ? '' : current?.metadata.group || ''); setDialog('classification') }) }
   async function applyClassification() { await saveActive(); const paths = classBatch ? selected : note ? [note.path] : []; const updated = await api<Note[]>('/notes/batch', json('POST', { paths, tags: [...new Set(classTags.split(/[,，\n]/).map(s => s.trim()).filter(Boolean))], group: classGroup, revisions: Object.fromEntries(notes.filter(n => paths.includes(n.path)).map(n => [n.path, n.path === noteRef.current?.path ? noteRef.current.revision : n.revision])) })); const active = updated.find(n => n.path === noteRef.current?.path); if (active) acceptNote(active); await refresh(); setDialog(null); toast('标签与分组已更新。') }
   async function categoryAction(kind: 'groups' | 'tags', name?: string, remove = false) { await saveActive(); if (remove && name) { if (await ask({ title: `删除${kind === 'groups' ? '分组' : '标签'}`, description: `删除“${name}”将移除对应分类，笔记文件会保留。`, confirm: '删除', danger: true }) === null) return; await api(`/${kind}?name=${query(name)}`, json('DELETE')) } else { const newName = await ask({ title: `${name ? '重命名' : '新增'}${kind === 'groups' ? '分组' : '标签'}`, label: '名称', value: name, confirm: '保存' }); if (!newName?.trim()) return; await api(`/${kind}`, json(name ? 'PUT' : 'POST', name ? { name, newName: newName.trim() } : { name: newName.trim() })) } await refresh(); if (noteRef.current) await loadNote(noteRef.current.path, false) }
   async function updateTask(task: Task, patch: Partial<Task>) { await saveActive(); const latest = await api<Task[]>('/tasks'); const fresh = latest.find(t => t.id === task.id && t.notePath === task.notePath); if (!fresh) throw new Error('任务已被修改，请刷新后重试。'); const updated = await api<Note>('/tasks', json('PUT', { ...patch, notePath: fresh.notePath, line: fresh.line, id: fresh.id, revision: fresh.revision })); if (updated.path === noteRef.current?.path) acceptNote(updated); await refresh() }
@@ -821,7 +990,7 @@ export default function App() {
     void api<AnnotationList>(`/annotations?path=${query(manage.path)}`).then(list => { if (alive) setManageVisible(list.visible) }).catch(() => { if (alive) setManageVisible(null) })
     return () => { alive = false }
   }, [manage, annotations.state?.path, annotations.state?.visible])
-  const filtered = notes.filter(n => (group === null || n.metadata.group === group) && filterTags.every(t => n.metadata.tags.includes(t)) && (!search || (searchPaths ? searchPaths.includes(n.path) : `${n.title} ${n.path}`.toLowerCase().includes(search.toLowerCase()))))
+  const filtered = notes.filter(n => (group === null || n.metadata.group === group) && filterTags.every(t => (n.metadata.tags ?? []).includes(t)) && (!search || (searchPaths ? searchPaths.includes(n.path) : `${n.title} ${n.path}`.toLowerCase().includes(search.toLowerCase()))))
   const noteTitles = useMemo(() => Object.fromEntries(notes.map(item => [item.path, item.title || item.path.replace(/\.md$/i, '')])), [notes])
   const exportPaths = exportNotePath ? [exportNotePath] : exportScope === 'current' ? note ? [note.path] : [] : exportScope === 'selected' ? selected : filtered.map(n => n.path)
   async function doExport() { setBusy(true); try { await exportNotes({ paths: exportPaths, format: exportFormat, lineNumbers: settings.previewLineNumbers, strictLineBreaks: settings.strictLineBreaks, beforeExport: saveActive, onWarning: async warning => (await ask({ title: '导出资源提示', description: [...(warning.missing.length ? [`缺失资源：${warning.missing.join('、')}`] : []), ...(warning.external.length ? [`包含 ${warning.external.length} 张外链图片，离线时可能无法显示。`] : [])].join('\n'), confirm: '继续导出' })) !== null }); setDialog(null); toast(exportFormat === 'pdf' ? '打印视图已打开，请选择“另存为 PDF”。' : '导出已完成。') } finally { setBusy(false) } }
@@ -836,18 +1005,19 @@ export default function App() {
       <Sidebar notes={notes} tree={tree} groups={groups} tags={tags} active={note?.path || ''} view={view} open={sidebarOpen} revealEntry={revealEntry} search={search} setSearch={setSearch} searchPaths={searchPaths} group={group} setGroup={setGroup} filterTags={filterTags} setFilterTags={setFilterTags} selected={selected} setSelected={setSelected} onSelect={path => run(() => loadNote(path))} onView={next => run(async () => { await saveActive(); setOfficePath(null); setView(next); if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false); await refresh() })} onCreate={() => run(createNote)} onFolder={() => run(newFolder)} onCreateDrawing={() => run(() => createDrawing())} onDraw={() => run(() => createDrawio())} onOpenDrawing={editDrawing} activeDrawing={drawing?.path || ''} onOpenOffice={path => run(() => openOffice(path))} activeOffice={officePath || ''} onManage={(path, type) => setManage({ path, type })} onOpenDirectory={() => run(openLocalDirectory)} openingDirectory={openingDirectory} onSettings={() => setDialog('settings')} onTrash={() => run(async () => { setTrash(await api<TrashEntry[]>('/trash')); setDialog('trash') })} onRepositories={() => setDialog('repositories')} onCategories={() => setDialog('categories')} onClose={() => setSidebarOpen(false)} />
       <div className="sidebar-resizer" hidden={!sidebarOpen} role="separator" aria-label="调整目录宽度" aria-orientation="vertical" tabIndex={0} onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const width = Math.max(220, Math.min(430, sidebarWidth + (e.key === 'ArrowRight' ? 10 : -10))); setSidebarWidth(width); localStorage.setItem('echo:sidebar-width', String(width)) } }} onPointerDown={e => { const start = e.clientX, width = sidebarWidth; e.currentTarget.setPointerCapture(e.pointerId); e.currentTarget.onpointermove = event => setSidebarWidth(Math.max(220, Math.min(430, width + event.clientX - start))); e.currentTarget.onpointerup = event => { const value = Math.max(220, Math.min(430, width + event.clientX - start)); localStorage.setItem('echo:sidebar-width', String(value)); e.currentTarget.onpointermove = null; e.currentTarget.onpointerup = null } }} />
       <main className="main-panel"><header className="topbar"><div className="topbar-left"><button className="icon-button" aria-label={sidebarOpen ? '折叠目录' : '展开目录'} title={sidebarOpen ? '折叠目录' : '展开目录'} aria-expanded={sidebarOpen} aria-controls="note-sidebar" onClick={() => setSidebarOpen(open => !open)}><PanelLeft size={18} /></button><div className="breadcrumb"><span>我的空间</span><ChevronRight size={13} /><span>{view === 'note' ? (tempFile?.name || officePath || note?.path || '全部笔记') : view === 'plans' ? '计划与提醒' : view === 'calendar' ? '日历视图' : '任务看板'}</span></div></div><div className="topbar-actions">{view === 'note' && note && !officePath && !tempMdPath && <button className={`save-status ${dirty ? 'unsaved' : 'saved'}`} title={saveError || 'Ctrl+S 保存'} onClick={() => run(saveActive)}>{saving ? <LoaderCircle size={13} className="spin" /> : saveError ? <AlertTriangle size={13} /> : dirty ? <Cloud size={14} /> : <CheckCheck size={14} />}<span>{saving ? '保存中' : saveError ? '保存失败' : dirty ? '待保存' : '已保存'}</span></button>}{agentConfig?.enabled && <button className="icon-button" aria-label={agentOpen ? '关闭 Agent' : '打开 Agent'} title="笔记 Agent" aria-expanded={agentOpen} onClick={toggleAgent}><Bot size={17} /></button>}<button className="icon-button" aria-label={dark ? '切换明亮模式' : '切换暗黑模式'} onClick={() => run(() => saveSettings({ ...settings, theme: dark ? 'light' : 'dark' }))}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button><button className="icon-button notification-button" aria-label="提醒中心" onClick={() => setDialog('reminders')}><Bell size={17} />{reminders.length > 0 && <i />}</button><button className="icon-button" aria-label="关于 Echo" title="关于" onClick={() => setDialog('about')}><Info size={17} /></button><span className="topbar-divider" /><button className="button export-button" onClick={() => { setExportNotePath(null); setExportScope(selected.length ? 'selected' : note ? 'current' : 'filtered'); setDialog('export') }}><Download size={15} /><span>导出</span></button></div></header>
-      {view === 'note' && visibleTabs.length > 0 && <NoteTabs tabs={visibleTabs} active={tempMdPath || officePath || note?.path || ''} dirty={Boolean(dirty && !officePath && !tempMdPath)} getTabLabel={path => isTempMarkdownPath(path) ? tempMarkdownLabel(path) : undefined} getTabTitle={path => isTempMarkdownPath(path) ? `临时预览 · ${readTempMarkdown(path)?.name || tempMarkdownLabel(path)}` : undefined} onSelect={path => { if (path === (tempMdPath || officePath || noteRef.current?.path)) return; run(() => isTempMarkdownPath(path) ? openTempMarkdown(path) : isLibraryDocumentPath(path) ? openOffice(path) : loadNote(path)) }} onClose={path => run(() => closeTab(path))} />}
+      {view === 'note' && visibleTabs.length > 0 && <NoteTabs tabs={visibleTabs} active={switchingPath || tempMdPath || officePath || note?.path || ''} loadingPath={switchingPath} dirty={Boolean(dirty && !switchingPath && !officePath && !tempMdPath)} getTabLabel={path => isTempMarkdownPath(path) ? tempMarkdownLabel(path) : undefined} getTabTitle={path => isTempMarkdownPath(path) ? `临时预览 · ${readTempMarkdown(path)?.name || tempMarkdownLabel(path)}` : undefined} onSelect={path => { if (path === (switchingPath || tempMdPath || officePath || noteRef.current?.path)) return; run(() => isTempMarkdownPath(path) ? openTempMarkdown(path) : isLibraryDocumentPath(path) ? openOffice(path) : loadNote(path)) }} onClose={path => run(() => closeTab(path))} />}
+      {switchLoaderPath && view === 'note' && <div className="note-switch-progress" role="progressbar" aria-label="正在打开笔记"><i /></div>}
       {selectedCount > 0 && <div className="selection-bar"><span>已选择 {selectedCount} 篇笔记</span><button onClick={() => openClassification(true)}>批量设置分类</button><button onClick={() => { setExportNotePath(null); setExportScope('selected'); setDialog('export') }}>导出所选</button><button className="icon-button" aria-label="取消选择" onClick={() => setSelected([])}><X size={14} /></button></div>}
-      {view === 'note' ? tempFile ? <TempMarkdownPreview key={tempFile.id} file={tempFile} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} animations={settings.animations} onClose={() => run(() => closeTab(tempMarkdownPath(tempFile.id)))} /> : officePath ? (isHtmlPath(officePath) ? <HtmlPreview key={officePath} path={officePath} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} /> : <OfficePreview key={officePath} path={officePath} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} />) : note ? <div className="note-workspace"><section className="note-heading"><div className="note-title-row"><NoteTitle key={note.path} title={note.title || note.path.replace(/\.md$/i, '')} onSave={saveNoteTitle} /><div className="note-title-actions">{settings.versionRepoEnabled && versionRepoReady && <NoteVersionSelect versions={noteVersions} currentId={activeVersionId} onSelect={id => run(() => restoreNoteVersion(id))} />}<button className="icon-button" aria-label="笔记操作" onClick={() => setManage({ path: note.path, type: 'note' })}><MoreHorizontal size={19} /></button></div></div><div className="note-meta"><button className="meta-button" onClick={() => openClassification()}><FolderOpen size={13} />{note.metadata.group || '未分组'}<ChevronRight size={11} /></button><span className="meta-divider" />{note.metadata.tags.map(tag => <button className="tag" key={tag} onClick={() => setFilterTags(filterTags.includes(tag) ? filterTags.filter(t => t !== tag) : [...filterTags, tag])}># {tag}</button>)}<button className="tag-add" onClick={() => openClassification()}><Plus size={12} />{note.metadata.tags.length ? '编辑标签' : '添加标签'}</button></div>{note.metadataError && <p className="form-error">文件头格式有误：{note.metadataError}。请在源码中修复后修改分类。</p>}</section>
+      {view === 'note' ? <>{tabs.filter(isTempMarkdownPath).map(path => { const file = readTempMarkdown(path); if (!file) return null; return <div key={path} className="keep-alive" hidden={tempMdPath !== path}><TempMarkdownPreview file={file} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} animations={settings.animations} onClose={() => run(() => closeTab(tempMarkdownPath(file.id)))} /></div> })}{(settings.multiTabs ? tabs.filter(isLibraryDocumentPath) : []).concat(officePath && !(settings.multiTabs && tabs.includes(officePath)) ? [officePath] : []).map(path => <div key={path} className="keep-alive" hidden={officePath !== path || Boolean(tempMdPath)}>{isHtmlPath(path) ? <HtmlPreview path={path} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} /> : <OfficePreview path={path} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} />}</div>)}{note ? <div className="note-workspace" hidden={Boolean(tempMdPath || officePath)}>{switchLoaderPath && <div className="note-switch-mask" role="status"><LoaderCircle className="spin" size={18} /><span>正在打开笔记…</span></div>}<section className="note-heading"><div className="note-title-row"><NoteTitle key={note.path} title={note.title || note.path.replace(/\.md$/i, '')} onSave={saveNoteTitle} /><div className="note-title-actions">{settings.versionRepoEnabled && versionRepoReady && <NoteVersionSelect versions={noteVersions} currentId={activeVersionId} onSelect={id => run(() => restoreNoteVersion(id))} />}<button className="icon-button" aria-label="笔记操作" onClick={() => setManage({ path: note.path, type: 'note' })}><MoreHorizontal size={19} /></button></div></div><div className="note-meta"><button className="meta-button" onClick={() => openClassification()}><FolderOpen size={13} />{note.metadata.group || '未分组'}<ChevronRight size={11} /></button><span className="meta-divider" />{(note.metadata.tags ?? []).map(tag => <button className="tag" key={tag} onClick={() => setFilterTags(filterTags.includes(tag) ? filterTags.filter(t => t !== tag) : [...filterTags, tag])}># {tag}</button>)}<button className="tag-add" onClick={() => openClassification()}><Plus size={12} />{(note.metadata.tags ?? []).length ? '编辑标签' : '添加标签'}</button></div>{note.metadataError && <p className="form-error">文件头格式有误：{note.metadataError}。请在源码中修复后修改分类。</p>}</section>
         <div className="mode-bar"><div className="mode-tabs" role="tablist" aria-label="编辑模式"><button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}><span>〈/〉</span>源码</button><button role="tab" aria-selected={mode === 'preview'} className={mode === 'preview' ? 'active' : ''} onClick={() => setMode('preview')}><BookOpen size={13} />预览</button></div><button ref={fullscreenButton} type="button" className="outline-toggle" aria-label="全屏预览" onClick={() => setFullscreenPreview(true)}><Maximize2 size={15} />全屏</button><button ref={focusButton} type="button" className="outline-toggle" aria-label="聚焦" aria-pressed={focusMode} onClick={() => setFocusMode(open => !open)}><Focus size={15} />聚焦</button>{mode === 'preview' && <button type="button" className="outline-toggle" aria-label="标注" aria-expanded={annotations.toolOpen} onClick={() => { void annotations.toggleTool().catch(() => {}) }}><Highlighter size={15} />标注</button>}<button ref={outlineButton} type="button" className="outline-toggle" aria-label="导航" aria-expanded={outlineOpen} aria-controls="note-outline" onClick={() => setOutlineOpen(open => !open)}><ListTree size={15} />导航</button><button type="button" className="outline-toggle" aria-label="分享" title="生成分享链接" onClick={() => run(shareCurrentNote)}><Share2 size={15} />分享</button></div>
         <div className="note-body">
           {outlineOpen && <NoteOutline key={note.path} content={content} onNavigate={navigateHeading} onClose={closeOutline} />}
           <div className={`note-content${settings.sourceSplitPreview && mode === 'source' ? ' split-preview' : ''}`}>
-            <div ref={sourceArea} className="editor-area" style={{ display: mode === 'source' ? undefined : 'none' }}><Editor key={note.path} value={content} onChange={changeContent} fontSize={appearance.editorFontSize} lineNumbers={settings.editorLineNumbers} dark={dark} shortcuts={settings.shortcuts} onUpload={upload} onDrawingInsert={async () => { try { return await insertDrawing() } catch (error) { toast((error as Error).message, true); return '' } }} onNoteReference={() => new Promise(resolve => setNotePicker(current => { current?.resolve(null); return { resolve } }))} onDrawioReference={() => new Promise(resolve => setDrawioPicker(current => { current?.resolve(null); return { resolve } }))} onHtmlReference={() => new Promise(resolve => setHtmlPicker(current => { current?.resolve(null); return { resolve } }))} onSave={() => run(saveActive)} onReady={controller => { editorController.current = controller; setEditorEpoch(value => value + 1) }} /></div><div ref={previewRef} className={`preview-area${annotations.toolOpen && mode === 'preview' ? ' annotating' : ''}`} style={{ display: mode === 'preview' || (settings.sourceSplitPreview && mode === 'source') ? undefined : 'none' }}>{annotations.toolOpen && mode === 'preview' && <AnnotationToolbar tool={annotations.tool} setTool={annotations.setTool} color={annotations.color} setColor={annotations.setColor} strokePixels={annotations.strokePixels} setStrokePixels={annotations.setStrokePixels} canUndo={annotations.undoCount > 0} onUndo={() => { void annotations.undo().catch(() => {}) }} onDone={annotations.closeTool} staleCount={annotations.staleIds.length} onClearStale={() => { void annotations.removeMany(annotations.staleIds) }} />}<MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={path => run(() => openOffice(path))} onEditTable={settings.sourceSplitPreview && mode === 'source' ? editTable : undefined} onNavigate={path => run(() => loadNote(path))} onToggleTask={(line, checked) => run(async () => { await saveActive(); const latest = await api<Task[]>('/tasks'); const task = latest.find(t => t.notePath === note.path && t.line === line); if (!task) throw new Error('任务位置发生变化，请重试。'); await updateTask(task, { status: checked ? 'done' : 'todo' }) })} annotations={annotationLayer(false)} /></div>
+            <div ref={sourceArea} className="editor-area" style={{ display: mode === 'source' ? undefined : 'none' }}><Editor path={note.path} retainPaths={tabs.filter(path => !isTempMarkdownPath(path) && !isLibraryDocumentPath(path)).join('\n')} visible={!tempMdPath && !officePath && view === 'note'} value={content} onChange={changeContent} fontSize={appearance.editorFontSize} lineNumbers={settings.editorLineNumbers} dark={dark} shortcuts={settings.shortcuts} onUpload={upload} onDrawingInsert={async () => { try { return await insertDrawing() } catch (error) { toast((error as Error).message, true); return '' } }} onNoteReference={() => new Promise(resolve => setNotePicker(current => { current?.resolve(null); return { resolve } }))} onDrawioReference={() => new Promise(resolve => setDrawioPicker(current => { current?.resolve(null); return { resolve } }))} onHtmlReference={() => new Promise(resolve => setHtmlPicker(current => { current?.resolve(null); return { resolve } }))} onSave={() => run(saveActive)} onReady={controller => { if (editorController.current === controller) return; editorController.current = controller; setEditorEpoch(value => value + 1) }} /></div><div ref={previewRef} className={`preview-area${annotations.toolOpen && mode === 'preview' ? ' annotating' : ''}`} style={{ display: mode === 'preview' || (settings.sourceSplitPreview && mode === 'source') ? undefined : 'none' }}>{annotations.toolOpen && mode === 'preview' && <AnnotationToolbar tool={annotations.tool} setTool={annotations.setTool} color={annotations.color} setColor={annotations.setColor} strokePixels={annotations.strokePixels} setStrokePixels={annotations.setStrokePixels} canUndo={annotations.undoCount > 0} onUndo={() => { void annotations.undo().catch(() => {}) }} onDone={annotations.closeTool} staleCount={annotations.staleIds.length} onClearStale={() => { void annotations.removeMany(annotations.staleIds) }} />}<MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={path => run(() => openOffice(path))} onEditTable={settings.sourceSplitPreview && mode === 'source' ? editTable : undefined} onNavigate={path => run(() => loadNote(path))} onToggleTask={(line, checked) => run(async () => { await saveActive(); const latest = await api<Task[]>('/tasks'); const task = latest.find(t => t.notePath === note.path && t.line === line); if (!task) throw new Error('任务位置发生变化，请重试。'); await updateTask(task, { status: checked ? 'done' : 'todo' }) })} annotations={annotationLayer(false)} /></div>
           </div>
         </div>
         {fullscreenPreview && createPortal(<FullscreenPreview title={note.title || note.path.replace(/\.md$/i, '')} onClose={closeFullscreenPreview}><MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={path => run(() => openOffice(path))} onNavigate={path => run(() => loadNote(path))} onToggleTask={(line, checked) => run(async () => { await saveActive(); const latest = await api<Task[]>('/tasks'); const task = latest.find(t => t.notePath === note.path && t.line === line); if (!task) throw new Error('任务位置发生变化，请重试。'); await updateTask(task, { status: checked ? 'done' : 'todo' }) })} annotations={annotationLayer(true)} /></FullscreenPreview>, document.body)}
-        <footer className="statusbar"><span><span className="local-dot" /><time dateTime={note.modified} title="最后更新">{new Date(note.modified).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></span><div><span>{content.replace(/\s/g, '').length.toLocaleString()} 字符</span><span>{content.split('\n').length} 行</span><span>UTF-8</span></div></footer></div> : <div className="empty-state"><div className="empty-symbol"><BookOpen size={36} strokeWidth={1.3} /></div><h1>留一点空间，给新的想法。</h1><p>选择一篇笔记，或开始记录你的第一份灵感。</p><button className="button primary" onClick={() => run(createNote)}><Plus size={16} />新建笔记</button></div> : view === 'calendar' ? <CalendarView notes={notes} onOpen={path => run(() => loadNote(path))} /> : view === 'plans' ? <PlansView plans={plans} onSave={savePlan} onDelete={deletePlan} /> : <TasksView tasks={tasks} customTasks={customTasks} onUpdateTask={updateTask} onNavigate={task => run(async () => { await loadNote(task.notePath); setMode('source'); setTimeout(() => { const editor = document.querySelector('.cm-editor'); editor?.dispatchEvent(new CustomEvent('echo:goto-line', { detail: task.line, bubbles: true })) }, 50) })} onSaveCustom={saveCustomTask} onDeleteCustom={deleteCustomTask} />}
+        <footer className="statusbar"><span><span className="local-dot" /><time dateTime={note.modified} title="最后更新">{new Date(note.modified).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></span><div><span>{content.replace(/\s/g, '').length.toLocaleString()} 字符</span><span>{content.split('\n').length} 行</span><span>UTF-8</span></div></footer></div> : null}{!note && !tempMdPath && !officePath && <div className="empty-state"><div className="empty-symbol"><BookOpen size={36} strokeWidth={1.3} /></div><h1>留一点空间，给新的想法。</h1><p>选择一篇笔记，或开始记录你的第一份灵感。</p><button className="button primary" onClick={() => run(createNote)}><Plus size={16} />新建笔记</button></div>}</> : view === 'calendar' ? <CalendarView notes={notes} onOpen={path => run(() => loadNote(path))} /> : view === 'plans' ? <PlansView plans={plans} onSave={savePlan} onDelete={deletePlan} /> : <TasksView tasks={tasks} customTasks={customTasks} onUpdateTask={updateTask} onNavigate={task => run(async () => { await loadNote(task.notePath); setMode('source'); setTimeout(() => { const editor = document.querySelector('.cm-editor'); editor?.dispatchEvent(new CustomEvent('echo:goto-line', { detail: task.line, bubbles: true })) }, 50) })} onSaveCustom={saveCustomTask} onDeleteCustom={deleteCustomTask} />}
       </main>
       {agentConfig?.enabled && agentOpen && <div className="agent-resizer" role="separator" aria-label="调整 Agent 宽度" aria-orientation="vertical" tabIndex={0} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; const width = Math.max(280, Math.min(560, agentWidth + (event.key === 'ArrowLeft' ? 16 : -16))); setAgentWidth(width); localStorage.setItem('echo:agent-width', String(width)) }} onPointerDown={event => { const start = event.clientX; const width = agentWidth; event.currentTarget.setPointerCapture(event.pointerId); event.currentTarget.onpointermove = move => setAgentWidth(Math.max(280, Math.min(560, width + start - move.clientX))); event.currentTarget.onpointerup = move => { const value = Math.max(280, Math.min(560, width + start - move.clientX)); setAgentWidth(value); localStorage.setItem('echo:agent-width', String(value)); event.currentTarget.onpointermove = null; event.currentTarget.onpointerup = null } }} />}
       {agentConfig?.enabled && <AgentPanel open={agentOpen} width={agentWidth} note={note ? { path: note.path, title: note.title || note.path.replace(/\.md$/i, '') } : null} getNoteContent={() => contentRef.current} editor={editorController.current} onPendingChange={setAgentPending} onEnsureSource={() => setMode('source')} onEditsResolved={resolveAgentEdits} onRegisterInterrupt={registerAgentInterrupt} onCollapse={() => { setAgentOpen(false); localStorage.setItem('echo:agent-open', '0') }} />}

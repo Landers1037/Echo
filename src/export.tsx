@@ -86,7 +86,7 @@ async function renderNote(note: ExportSnapshot['notes'][number], lineNumbers: bo
       link.removeAttribute('data-note-link')
     }
     const pathMarkup = includePath ? `<div class="export-path">${escapeHtml(note.path)}</div>` : ''
-    return `<article class="export-note" id="note-${escapeHtml(encodeURIComponent(note.path))}">${pathMarkup}<h1>${escapeHtml(note.title)}</h1><div class="export-meta"><span>${escapeHtml(note.metadata.group || '未分组')}</span>${note.metadata.tags.map(tag => `<span class="export-tag">#${escapeHtml(tag)}</span>`).join('')}</div>${container.innerHTML}</article>`
+    return `<article class="export-note" id="note-${escapeHtml(encodeURIComponent(note.path))}">${pathMarkup}<h1>${escapeHtml(note.title)}</h1><div class="export-meta"><span>${escapeHtml(note.metadata.group || '未分组')}</span>${(note.metadata.tags ?? []).map(tag => `<span class="export-tag">#${escapeHtml(tag)}</span>`).join('')}</div>${container.innerHTML}</article>`
   } finally { root.unmount(); container.remove() }
 }
 

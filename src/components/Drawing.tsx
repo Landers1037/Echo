@@ -15,6 +15,16 @@ const Excalidraw = lazy(async () => {
 })
 
 const libraryRef: { current: Promise<ExcalidrawModule> | null } = { current: null }
+const drawingSvgCache = new Map<string, { svg: string; empty: boolean }>()
+
+function drawingCacheKey(path: string, version: number) {
+  return `${version}\0${path}`
+}
+
+function rememberDrawing(key: string, value: { svg: string; empty: boolean }) {
+  drawingSvgCache.set(key, value)
+  if (drawingSvgCache.size > 40) drawingSvgCache.delete(drawingSvgCache.keys().next().value!)
+}
 function loadLibrary() {
   libraryRef.current ??= import('@excalidraw/excalidraw')
   return libraryRef.current
@@ -60,6 +70,15 @@ export function DrawingEmbed({ path, alt = '绘图', exporting = false, version 
   const [error, setError] = useState('')
   useEffect(() => {
     let alive = true
+    const key = drawingCacheKey(path, version)
+    const cached = drawingSvgCache.get(key)
+    if (cached && host.current) {
+      host.current.innerHTML = cached.svg
+      setEmpty(cached.empty)
+      setError('')
+      setRendering(false)
+      return
+    }
     setRendering(true)
     setEmpty(false)
     setError('')
@@ -67,13 +86,17 @@ export function DrawingEmbed({ path, alt = '绘图', exporting = false, version 
     void readScene(path).then(async scene => {
       const visible = scene.elements.some(element => !element.isDeleted)
       if (!alive) return
-      if (!visible) { setEmpty(true); setRendering(false); return }
+      if (!visible) {
+        rememberDrawing(key, { svg: '', empty: true })
+        setEmpty(true); setRendering(false); return
+      }
       const library = await loadLibrary()
       const svg = await library.exportToSvg({ elements: scene.elements.filter(element => !element.isDeleted), appState: { ...scene.appState, exportBackground: true }, files: scene.files, exportPadding: 16 })
       if (!alive) return
       svg.setAttribute('role', 'img')
       svg.setAttribute('aria-label', alt)
       host.current?.replaceChildren(svg)
+      rememberDrawing(key, { svg: svg.outerHTML, empty: false })
       setRendering(false)
     }).catch(() => { if (alive) { setError('绘图无法显示'); setRendering(false) } })
     return () => { alive = false }

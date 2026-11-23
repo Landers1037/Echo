@@ -231,7 +231,7 @@ export async function noteToDocx(note: NoteSnapshot, { strictLineBreaks }: { str
       const frontmatter = new Set<string>(['yaml', 'toml'])
       root.children = root.children.filter(child => !frontmatter.has(child.type))
       await embedDrawings(root, note.assets, ready, missing)
-      const meta = [note.metadata.group || '未分组', ...note.metadata.tags.map(tag => `#${tag}`)].join(' ')
+      const meta = [note.metadata.group || '未分组', ...(note.metadata.tags ?? []).map(tag => `#${tag}`)].join(' ')
       root.children.unshift(
         { type: 'heading', depth: 1, children: [{ type: 'text', value: note.title }] },
         { type: 'paragraph', children: [{ type: 'text', value: meta }] },

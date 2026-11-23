@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import CodeMirror from '@uiw/react-codemirror'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { languages } from '@codemirror/language-data'
 import { Decoration, Direction, EditorView, keymap, layer, RectangleMarker } from '@codemirror/view'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
-import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { Annotation, Compartment, EditorState, Prec, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state'
 import { NoteAiSession } from '../agent/editorSession'
 import { autocompletion } from '@codemirror/autocomplete'
 import { searchKeymap } from '@codemirror/search'
@@ -106,8 +106,13 @@ export type EditorController = {
   resolveAiSession: (action: 'accept' | 'reject') => void
 }
 
+type EditorSnapshot = { state: EditorState; dark: boolean; lineNumbers: boolean; shortcuts: string }
+
 export type EditorProps = {
   value: string
+  path?: string
+  retainPaths?: string
+  visible?: boolean
   onChange: (value: string) => void
   fontSize: number
   lineNumbers: boolean
@@ -153,6 +158,15 @@ export function Editor(props: EditorProps) {
   const view = useRef<EditorView | null>(null)
   const latest = useRef(props)
   latest.current = props
+  const editorStates = useRef(new Map<string, EditorSnapshot>())
+  const editorScrolls = useRef(new Map<string, number>())
+  const activePath = useRef(props.path || '')
+  const appliedSign = useRef({ dark: props.dark, lineNumbers: props.lineNumbers, shortcuts: JSON.stringify(props.shortcuts) })
+  const suppressChange = useRef(false)
+  const onChange = useCallback((value: string) => {
+    if (suppressChange.current) return
+    latest.current.onChange(value)
+  }, [])
   const shortcutCompartment = useRef(new Compartment()).current
   const readOnlyCompartment = useRef(new Compartment()).current
   const aiActive = useRef(false)
@@ -203,7 +217,54 @@ export function Editor(props: EditorProps) {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [cardMenu, setCardMenu] = useState<{ left: number; top: number } | null>(null)
   const mounted = useRef(true)
-  useEffect(() => { view.current?.requestMeasure() }, [props.fontSize])
+  useEffect(() => { view.current?.requestMeasure() }, [props.fontSize, props.visible])
+  useLayoutEffect(() => {
+    const nextSign = { dark: props.dark, lineNumbers: props.lineNumbers, shortcuts: JSON.stringify(props.shortcuts) }
+    const editor = view.current
+    const nextPath = props.path || ''
+    if (!editor || !nextPath) {
+      appliedSign.current = nextSign
+      return
+    }
+    const prev = activePath.current
+    if (prev === nextPath) {
+      appliedSign.current = nextSign
+      return
+    }
+    if (prev) {
+      editorStates.current.set(prev, { state: editor.state, ...appliedSign.current })
+      editorScrolls.current.set(prev, editor.scrollDOM.scrollTop)
+    }
+    activePath.current = nextPath
+    const cached = editorStates.current.get(nextPath)
+    const reusable = cached && cached.dark === nextSign.dark && cached.lineNumbers === nextSign.lineNumbers && cached.shortcuts === nextSign.shortcuts && cached.state.doc.toString() === props.value
+    suppressChange.current = true
+    try {
+      if (reusable && cached) {
+        editor.setState(cached.state)
+        editor.scrollDOM.scrollTop = editorScrolls.current.get(nextPath) ?? 0
+      } else if (editor.state.doc.toString() !== props.value) {
+        editor.dispatch({
+          changes: { from: 0, to: editor.state.doc.length, insert: props.value },
+          annotations: Transaction.addToHistory.of(false),
+        })
+      }
+    } finally {
+      suppressChange.current = false
+    }
+    appliedSign.current = nextSign
+    editor.requestMeasure()
+  }, [props.dark, props.lineNumbers, props.path, props.shortcuts, props.value])
+  useEffect(() => {
+    if (!props.retainPaths) return
+    const keep = new Set(props.retainPaths.split('\n').filter(Boolean))
+    for (const key of editorStates.current.keys()) {
+      if (!keep.has(key) && key !== activePath.current) {
+        editorStates.current.delete(key)
+        editorScrolls.current.delete(key)
+      }
+    }
+  }, [props.retainPaths])
   useEffect(() => {
     mounted.current = true
     const navigate = (event: Event) => {
@@ -576,7 +637,7 @@ export function Editor(props: EditorProps) {
       <span>{upload.file.name} · {upload.status === 'uploading' ? '正在上传…' : upload.error}</span>
       {upload.status === 'error' && <><button type="button" onClick={() => void performUpload(upload)}><RefreshCw size={13} /> 重试</button><button type="button" aria-label="取消上传" onClick={() => { anchors.current.delete(upload.id); setUploads(items => items.filter(item => item.id !== upload.id)) }}><X size={13} /></button></>}
     </div>)}</div>}
-    <CodeMirror value={props.value} theme={props.dark ? 'dark' : 'light'} extensions={extensions} basicSetup={{ lineNumbers: props.lineNumbers, foldGutter: true, highlightActiveLineGutter: false, highlightActiveLine: true, autocompletion: true, closeBrackets: true, searchKeymap: true, drawSelection: false }} onCreateEditor={editor => { view.current = editor; latest.current.onReady?.(controller.current!) }} onChange={props.onChange} className="codemirror-editor" aria-label="Markdown 源码编辑器" />
+    <CodeMirror value={props.value} theme={props.dark ? 'dark' : 'light'} extensions={extensions} basicSetup={{ lineNumbers: props.lineNumbers, foldGutter: true, highlightActiveLineGutter: false, highlightActiveLine: true, autocompletion: true, closeBrackets: true, searchKeymap: true, drawSelection: false }} onCreateEditor={editor => { view.current = editor; latest.current.onReady?.(controller.current!) }} onChange={onChange} className="codemirror-editor" aria-label="Markdown 源码编辑器" />
     {contextMenu && <EditorContextMenu left={contextMenu.left} top={contextMenu.top} items={contextMenuItems} onClose={() => setContextMenu(null)} />}
     {cardMenu && <EditorContextMenu left={cardMenu.left} top={cardMenu.top} items={cardMenuItems} onClose={() => setCardMenu(null)} />}
   </div>

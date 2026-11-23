@@ -100,6 +100,12 @@ type Store struct {
 	versionsClosed    bool
 	linkMu            sync.Mutex
 	linkFlight        map[string]*linkCall
+	noteCache         map[string]cachedNote
+}
+type cachedNote struct {
+	size    int64
+	modNano int64
+	note    Note
 }
 type Drawing struct {
 	Path     string `json:"path"`
@@ -198,7 +204,7 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{root: absolute, state: diskState{Settings: defaults(), Groups: []string{}, Tags: []string{}, Trash: []TrashEntry{}, Reminders: []Reminder{}, History: []HistoryEntry{}}}
+	s := &Store{root: absolute, state: diskState{Settings: defaults(), Groups: []string{}, Tags: []string{}, Trash: []TrashEntry{}, Reminders: []Reminder{}, History: []HistoryEntry{}}, noteCache: map[string]cachedNote{}}
 	for _, name := range []string{".echo", filepath.Join(".echo", "trash"), filepath.Join(".echo", "state.json"), filepath.Join(".echo", "asset-migration.json"), filepath.Join(".echo", "agent.json"), filepath.Join(".echo", "agent.db"), filepath.Join(".echo", "annotations.db"), filepath.Join(".echo", "versions.db"), filepath.Join(".echo", "version-objects"), filepath.Join(".echo", "link-cache")} {
 		if info, statErr := os.Lstat(filepath.Join(absolute, name)); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf(".echo 配置目录不能包含符号链接")
@@ -487,11 +493,16 @@ func (s *Store) loadNote(name string) (Note, bool, error) {
 	if err != nil {
 		return Note{}, false, err
 	}
-	data, err := os.ReadFile(file)
+	info, err := os.Stat(file)
 	if err != nil {
 		return Note{}, false, err
 	}
-	info, err := os.Stat(file)
+	if s.noteCache != nil {
+		if hit, ok := s.noteCache[name]; ok && hit.size == info.Size() && hit.modNano == info.ModTime().UnixNano() {
+			return cloneNote(hit.note), false, nil
+		}
+	}
+	data, err := os.ReadFile(file)
 	if err != nil {
 		return Note{}, false, err
 	}
@@ -511,7 +522,23 @@ func (s *Store) loadNote(name string) (Note, bool, error) {
 	created, fresh := s.rememberCreated(note.Path, info, time.Time{})
 	note.Created = created
 	note.Words = wordCount(note.Content)
+	note.Metadata.Tags = append([]string{}, note.Metadata.Tags...)
+	if s.noteCache == nil {
+		s.noteCache = map[string]cachedNote{}
+	}
+	s.noteCache[note.Path] = cachedNote{size: info.Size(), modNano: info.ModTime().UnixNano(), note: cloneNote(note)}
 	return note, fresh, nil
+}
+func cloneNote(note Note) Note {
+	note.Metadata.Tags = append([]string{}, note.Metadata.Tags...)
+	return note
+}
+func (s *Store) forgetNote(name string) {
+	if s.noteCache == nil {
+		return
+	}
+	delete(s.noteCache, name)
+	delete(s.noteCache, filepath.ToSlash(name))
 }
 func (s *Store) readNote(name string) (Note, error) {
 	note, fresh, err := s.loadNote(name)
@@ -565,6 +592,17 @@ func (s *Store) listNotes() ([]Note, error) {
 		return nil, err
 	}
 	sort.Slice(notes, func(i, j int) bool { return notes[i].Path < notes[j].Path })
+	if s.noteCache != nil {
+		seen := map[string]bool{}
+		for _, note := range notes {
+			seen[note.Path] = true
+		}
+		for key := range s.noteCache {
+			if !seen[key] {
+				delete(s.noteCache, key)
+			}
+		}
+	}
 	if fresh {
 		if err = s.persist(); err != nil {
 			return nil, err
@@ -617,6 +655,7 @@ func (s *Store) saveNote(name, content, rev string, force bool) (Note, error) {
 	if err = atomicWrite(file, []byte(content), 0644); err != nil {
 		return Note{}, err
 	}
+	s.forgetNote(name)
 	return s.readNote(name)
 }
 

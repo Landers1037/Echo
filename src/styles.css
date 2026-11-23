@@ -105,6 +105,7 @@
 .html-embed-error{color:#c8695b}
 .html-embed-actions{position:absolute;right:10px;bottom:10px;display:flex;gap:6px}
 .html-workspace{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.note-workspace{position:relative}.note-workspace[hidden],.keep-alive[hidden]{display:none !important}.keep-alive{display:flex;flex:1;min-height:0;min-width:0;flex-direction:column}.note-switch-progress{position:relative;height:2px;flex-shrink:0;overflow:hidden;background:color-mix(in srgb,var(--accent) 28%,transparent)}.note-switch-progress i{display:block;height:100%;width:36%;background:var(--accent);animation:note-switch-slide 1.05s ease-in-out infinite}@keyframes note-switch-slide{from{transform:translateX(-120%)}to{transform:translateX(340%)}}.note-switch-mask{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;gap:10px;background:color-mix(in srgb,var(--surface) 78%,transparent);color:var(--muted);font-size:13px}
 .note-workspace ::selection,.fullscreen-preview ::selection{background-color:var(--selection)}
 .html-body{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;padding:0 16px 16px}
 .temp-markdown-preview{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:hidden}

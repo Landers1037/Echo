@@ -1148,6 +1148,20 @@ func TestPlanScheduleRemindersAndCustomTasks(t *testing.T) {
 	}
 }
 
+func TestCloneNoteKeepsEmptyTags(t *testing.T) {
+	note := cloneNote(Note{Metadata: Metadata{Tags: []string{}}})
+	if note.Metadata.Tags == nil {
+		t.Fatal("empty tags became nil")
+	}
+	data, err := json.Marshal(note.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"tags":[],"group":""}` {
+		t.Fatalf("metadata json: %s", data)
+	}
+}
+
 func backdatePlan(s *Store, id string, created time.Time) {
 	for i := range s.state.Plans {
 		if s.state.Plans[i].ID == id {

@@ -1237,7 +1237,7 @@ describe('App saves and metadata integration', () => {
     const server = createServer()
     const editor = await openApp(server)
     fireEvent.change(editor, { target: { value: '# 自动保存内容\n' } })
-    expect(JSON.parse(localStorage.getItem('echo:draft:测试.md')!).content).toBe('# 自动保存内容\n')
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('echo:draft:测试.md')!).content).toBe('# 自动保存内容\n'))
     expect(server.writes).toHaveLength(0)
     await waitFor(() => expect(server.writes).toHaveLength(1), { timeout: 2200 })
     await waitFor(() => expect(screen.getByRole('button', { name: '已保存' })).toBeInTheDocument())
@@ -1704,7 +1704,7 @@ describe('dragged markdown preview', () => {
     expect(await screen.findByRole('region', { name: '预览 重复.md' })).toHaveTextContent('# 第一份')
     expect(tempStorageKeys()).toHaveLength(1)
     expect(server.calls.filter(call => call.path === '/api/notes' && call.method !== 'GET')).toHaveLength(0)
-    expect(editor).not.toBeInTheDocument()
+    expect(editor).not.toBeVisible()
   })
 
   it('opens the preview beside existing notes when multi-note tabs are enabled', async () => {

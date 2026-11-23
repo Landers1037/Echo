@@ -213,6 +213,9 @@ func (s *Store) writeMany(changes map[string]string, expected ...map[string]stri
 		}
 		if err == nil {
 			err = atomicWrite(full, []byte(content), 0644)
+			if err == nil {
+				s.forgetNote(name)
+			}
 		}
 		if err != nil {
 			for _, previous := range written {
@@ -222,7 +225,9 @@ func (s *Store) writeMany(changes map[string]string, expected ...map[string]stri
 				}
 				file, e := s.notePath(previous)
 				if e == nil {
-					_ = atomicWrite(file, []byte(originals[previous]), 0644)
+					if writeErr := atomicWrite(file, []byte(originals[previous]), 0644); writeErr == nil {
+						s.forgetNote(previous)
+					}
 				}
 			}
 			return nil, err
@@ -240,6 +245,7 @@ func (s *Store) rollbackNotes(originals map[string]string) error {
 		if err = atomicWrite(file, []byte(content), 0644); err != nil {
 			return fmt.Errorf("恢复笔记 %s: %w", name, err)
 		}
+		s.forgetNote(name)
 	}
 	return nil
 }

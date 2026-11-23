@@ -15,7 +15,7 @@ function cacheKey(dark: boolean, code: string) {
 
 function remember(key: string, svg: string) {
   svgCache.set(key, svg)
-  if (svgCache.size > 150) svgCache.delete(svgCache.keys().next().value!)
+  if (svgCache.size > 500) svgCache.delete(svgCache.keys().next().value!)
 }
 
 function loadMermaid() {

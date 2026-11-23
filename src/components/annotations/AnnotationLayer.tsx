@@ -37,7 +37,14 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
   useEffect(() => {
     const layer = layerRef.current
     const root = layer?.parentElement
-    if (!layer || !root) return
+    if (!layer || !root || items.length === 0) {
+      setStrokes([])
+      setHighlights([])
+      hits.current = []
+      clearHighlights(owned.current)
+      owned.current = []
+      return
+    }
     const measure = () => {
       const anchors = collectAnchors(root)
       const rootRect = root.getBoundingClientRect()
@@ -82,15 +89,24 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
         onStaleChange?.(stale)
       }
     }
-    measure()
-    const resize = new ResizeObserver(measure)
+    let frame = 0
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        measure()
+      })
+    }
+    schedule()
+    const resize = new ResizeObserver(schedule)
     resize.observe(root)
     const mutations = new MutationObserver(records => {
       if (records.every(record => layer.contains(record.target))) return
-      measure()
+      schedule()
     })
     mutations.observe(root, { childList: true, subtree: true, characterData: true })
     return () => {
+      if (frame) cancelAnimationFrame(frame)
       resize.disconnect()
       mutations.disconnect()
       clearHighlights(owned.current)

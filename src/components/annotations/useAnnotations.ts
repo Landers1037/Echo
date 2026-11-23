@@ -35,6 +35,7 @@ export function useAnnotations(notePath: string | undefined, notify: (text: stri
   const undoRef = useRef<Undo[]>([])
   const dropped = useRef(new Set<string>())
   const listRequest = useRef(0)
+  const cacheRef = useRef(new Map<string, AnnotationState>())
   const visibilityEpoch = useRef(0)
   stateRef.current = state
   pathRef.current = notePath
@@ -54,19 +55,26 @@ export function useAnnotations(notePath: string | undefined, notify: (text: stri
     if (!notePath) { setState(null); return }
     const request = ++listRequest.current
     const epoch = visibilityEpoch.current
-    setState(null)
+    const cached = cacheRef.current.get(notePath)
+    setState(cached ?? null)
     void api<AnnotationList>(`/annotations?path=${query(notePath)}`).then(list => {
       if (listRequest.current !== request || pathRef.current !== notePath) return
       setState(current => {
         const serverItems = list.items || []
         const pending = current?.path === notePath ? current.items.filter(item => !serverItems.some(saved => saved.id === item.id)) : []
-        return { path: notePath, visible: visibilityEpoch.current === epoch ? list.visible : (current?.visible ?? list.visible), items: [...serverItems, ...pending] }
+        const next = { path: notePath, visible: visibilityEpoch.current === epoch ? list.visible : (current?.visible ?? list.visible), items: [...serverItems, ...pending] }
+        cacheRef.current.set(notePath, next)
+        return next
       })
     }).catch(() => {
       if (listRequest.current !== request || pathRef.current !== notePath) return
       setState(current => current ?? { path: notePath, visible: false, items: [] })
     })
   }, [notePath, resetHistory])
+
+  useEffect(() => {
+    if (state?.path) cacheRef.current.set(state.path, state)
+  }, [state])
 
   const remember = useCallback((entry: Undo) => {
     undoRef.current = [...undoRef.current, entry].slice(-30)

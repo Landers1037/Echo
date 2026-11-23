@@ -91,7 +91,7 @@ function codeCacheKey(code: string, language: string) {
 
 function rememberCodeHtml(key: string, html: string) {
   codeHtmlCache.set(key, html)
-  if (codeHtmlCache.size > 150) codeHtmlCache.delete(codeHtmlCache.keys().next().value!)
+  if (codeHtmlCache.size > 500) codeHtmlCache.delete(codeHtmlCache.keys().next().value!)
 }
 
 function highlightedCode(code: string, language: string): Promise<string> {
@@ -106,7 +106,7 @@ function highlightedCode(code: string, language: string): Promise<string> {
         return html
       })
     codePromiseCache.set(key, request)
-    if (codePromiseCache.size > 150) codePromiseCache.delete(codePromiseCache.keys().next().value!)
+    if (codePromiseCache.size > 500) codePromiseCache.delete(codePromiseCache.keys().next().value!)
   }
   return codePromiseCache.get(key)!
 }

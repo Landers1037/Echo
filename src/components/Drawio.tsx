@@ -38,6 +38,16 @@ function configureDrawioViewer() {
 }
 
 let viewerPromise: Promise<void> | null = null
+const drawioSvgCache = new Map<string, { svg: string; empty: boolean }>()
+
+function drawioCacheKey(path: string, version: number) {
+  return `${version}\0${path}`
+}
+
+function rememberDrawio(key: string, value: { svg: string; empty: boolean }) {
+  drawioSvgCache.set(key, value)
+  if (drawioSvgCache.size > 40) drawioSvgCache.delete(drawioSvgCache.keys().next().value!)
+}
 function loadDrawioViewer() {
   configureDrawioViewer()
   const viewer = (window as unknown as { GraphViewer?: GraphViewerApi }).GraphViewer
@@ -119,13 +129,25 @@ export function DrawioEmbed({ path, alt = '绘图', exporting = false, version =
   const [error, setError] = useState('')
   useEffect(() => {
     let alive = true
+    const key = drawioCacheKey(path, version)
+    const cached = drawioSvgCache.get(key)
+    if (cached && host.current) {
+      host.current.innerHTML = cached.svg
+      setEmpty(cached.empty)
+      setError('')
+      setRendering(false)
+      return
+    }
     setRendering(true)
     setEmpty(false)
     setError('')
     host.current?.replaceChildren()
     void readDrawio(path).then(async xml => {
       if (!alive) return
-      if (drawioIsEmpty(xml)) { setEmpty(true); setRendering(false); return }
+      if (drawioIsEmpty(xml)) {
+        rememberDrawio(key, { svg: '', empty: true })
+        setEmpty(true); setRendering(false); return
+      }
       await loadDrawioViewer()
       if (!alive || !host.current) return
       const holder = document.createElement('div')
@@ -137,7 +159,12 @@ export function DrawioEmbed({ path, alt = '绘图', exporting = false, version =
       viewer.createViewerForElement(holder)
       const started = Date.now()
       while (alive && Date.now() - started < 12000) {
-        if (holder.querySelector('svg')) { setRendering(false); return }
+        const rendered = holder.querySelector('svg')
+        if (rendered) {
+          rememberDrawio(key, { svg: holder.innerHTML, empty: false })
+          setRendering(false)
+          return
+        }
         await new Promise(resolve => window.setTimeout(resolve, 40))
       }
       if (alive) { setError('绘图无法显示'); setRendering(false) }
