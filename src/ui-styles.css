@@ -193,7 +193,6 @@
 :root[data-style=ink] .sidebar { padding-top: 32px }
 :root[data-style=ink] .note-heading { padding: 40px 64px 24px }
 :root[data-style=ink] .preview-area { padding: 8px 64px 80px }
-:root[data-style=ink] :is(.button.primary, .new-note):hover { filter: brightness(.88) }
 :root[data-style=ink] :is(.workspace-nav button.active, .workspace-nav button.active:hover, .note-row.active, .note-row.active:hover, .note-row.is-selected, .note-row.is-selected:hover, .settings-menu button.active, .settings-menu button.active:hover) {
   background: transparent;
   color: var(--text);
@@ -209,17 +208,37 @@
 :root[data-style=mono] .note-title { font-weight: 700; letter-spacing: -1.5px }
 :root[data-style=mono] .markdown-body { max-width: 720px }
 :root[data-style=mono] .markdown-body :is(h1, h2, h3) { letter-spacing: -.04em }
-:root[data-style=mono] .sidebar { padding: 20px 12px 0; border-right: 1px solid var(--border) }
+:root[data-style=mono] .sidebar { padding: 20px 12px 0; border-right: 0 }
+:root[data-style=mono] .sidebar-resizer { width: 1px; background: var(--border); position: relative }
+:root[data-style=mono] .sidebar-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 7px }
+:root[data-style=mono] .sidebar-resizer:hover,
+:root[data-style=mono] .sidebar-resizer:focus-visible { background: var(--accent) }
 :root[data-style=mono] .note-heading { padding: 18px 40px 12px }
 :root[data-style=mono] .topbar { min-height: 52px }
 :root[data-style=mono] .select-menu { box-shadow: none }
 :root[data-style=mono] :is(.workspace-nav button.active, .workspace-nav button.active:hover, .note-row.active, .note-row.active:hover, .note-row.is-selected, .note-row.is-selected:hover, .settings-menu button.active, .settings-menu button.active:hover) {
-  background: var(--text);
+  background: var(--accent);
   color: var(--bg);
 }
 :root[data-style=mono] :is(.note-row.active, .note-row.is-selected, .workspace-nav button.active, .settings-menu button.active) svg { color: var(--bg) }
+:root[data-style=mono] :is(.note-row.active, .note-row.is-selected) .note-check { accent-color: var(--bg) }
+:root[data-style=mono] :is(.note-link, .folder-link, .row-action):hover { background: transparent }
 :root[data-style=mono] :is(.note-row:hover, .folder-row:hover, .workspace-nav button:hover, .settings-menu button:hover) { background: color-mix(in srgb, var(--text) 6%, transparent) }
+:root[data-style=mono] div.note-row.active:hover,
+:root[data-style=mono] div.note-row.is-selected:hover { background: color-mix(in srgb, var(--accent) 84%, #000); color: #fff }
+:root[data-style=mono] div.note-row.active:hover :is(.note-link, .folder-link, .row-action, svg),
+:root[data-style=mono] div.note-row.is-selected:hover :is(.note-link, .folder-link, .row-action, svg) { background: transparent; color: #fff }
+:root[data-style=mono] div.note-row.active:hover .note-check,
+:root[data-style=mono] div.note-row.is-selected:hover .note-check { accent-color: #fff }
+:root[data-style=mono][data-theme=dark] div.note-row.active:hover,
+:root[data-style=mono][data-theme=dark] div.note-row.is-selected:hover { background: color-mix(in srgb, var(--accent) 82%, #fff); color: var(--bg) }
+:root[data-style=mono][data-theme=dark] div.note-row.active:hover :is(.note-link, .folder-link, .row-action, svg),
+:root[data-style=mono][data-theme=dark] div.note-row.is-selected:hover :is(.note-link, .folder-link, .row-action, svg) { color: var(--bg) }
+:root[data-style=mono][data-theme=dark] div.note-row.active:hover .note-check,
+:root[data-style=mono][data-theme=dark] div.note-row.is-selected:hover .note-check { accent-color: var(--bg) }
 :root[data-style=mono][data-theme=dark] :is(.button.primary, .new-note) { color: var(--bg) }
+:root[data-theme=dark] :is(.button.primary, .new-note):hover { background: color-mix(in srgb, var(--accent) 82%, #fff); color: #1a1a1a }
+:root[data-style=mono][data-theme=dark] :is(.button.primary, .new-note):hover { color: var(--bg) }
 
 :root[data-style=soft] .app-shell { padding: 14px; background: var(--bg) }
 :root[data-style=soft] .sidebar-resizer { width: 14px; background: transparent }

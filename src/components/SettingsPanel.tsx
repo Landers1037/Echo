@@ -15,7 +15,7 @@ const accents = ['#72967b', '#5885b5', '#9379b7', '#bd8065', '#bd7790', '#a38d52
 const uiStyles: { id: UIStyle; label: string; desc: string; accent: string; darkAccent?: string }[] = [
   { id: 'sage', label: '鼠尾草纸感', desc: '安静留白，鼠尾草绿', accent: '#72967b' },
   { id: 'paper', label: '暖纸书写', desc: '米黄纸页，衬线标题', accent: '#a0714f' },
-  { id: 'mono', label: '黑白编辑', desc: '高对比，直角细线', accent: '#222222', darkAccent: '#f4f4f4' },
+  { id: 'mono', label: '极简线条', desc: '高对比，直角细线', accent: '#222222', darkAccent: '#f4f4f4' },
   { id: 'soft', label: '柔和卡片', desc: '大圆角，浮起卡片', accent: '#5b7cfa' },
   { id: 'glass', label: '清透玻璃', desc: '渐变底，毛玻璃', accent: '#7a6ff0' },
   { id: 'ink', label: '水墨东方', desc: '宣纸墨色，朱砂点睛', accent: '#b23a2b', darkAccent: '#d4584a' },

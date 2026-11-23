@@ -908,7 +908,7 @@ describe('App appearance settings', () => {
     expect(document.documentElement.style.getPropertyValue('--accent')).toBe('#72967b')
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }))
-    fireEvent.click(screen.getByRole('button', { name: /黑白编辑/ }))
+    fireEvent.click(screen.getByRole('button', { name: /极简线条/ }))
     fireEvent.click(screen.getByRole('button', { name: '暗黑' }))
     expect(document.documentElement).toHaveAttribute('data-style', 'mono')
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
