@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { ListTree, X } from 'lucide-react'
 import { parseNoteHeadings } from '../noteOutline'
@@ -26,7 +26,7 @@ function readOutlineWidth() {
   return stored !== null && Number.isFinite(value) ? clampOutlineWidth(value) : outlineDefaultWidth
 }
 
-export function NoteOutline({ content, onNavigate, onClose }: { content: string; onNavigate: (line: number) => void; onClose: () => void }) {
+export const NoteOutline = memo(function NoteOutline({ content, onNavigate, onClose }: { content: string; onNavigate: (line: number) => void; onClose: () => void }) {
   const headings = useMemo(() => parseNoteHeadings(content), [content])
   const [selectedLine, setSelectedLine] = useState<number | null>(null)
   const [width, setWidth] = useState(readOutlineWidth)
@@ -87,4 +87,4 @@ export function NoteOutline({ content, onNavigate, onClose }: { content: string;
         <button type="button" className="note-outline-item" data-depth={heading.depth} aria-label={`${heading.depth} 级标题：${heading.title}`} aria-current={selectedLine === heading.line ? 'location' : undefined} title={heading.title} style={{ paddingLeft: 12 + (heading.depth - 1) * 12 }} onClick={() => { setSelectedLine(heading.line); onNavigate(heading.line) }}><span>{heading.title}</span></button>
       </li>)}</ol> : <div className="note-outline-empty"><ListTree size={25} strokeWidth={1.4} /><p>暂无标题</p><small>添加一级至五级标题后，即可在这里快速跳转。</small></div>}
   </nav>
-}
+})

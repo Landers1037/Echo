@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, createElement, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
@@ -111,7 +111,7 @@ function highlightedCode(code: string, language: string): Promise<string> {
   return codePromiseCache.get(key)!
 }
 
-function CodeBlock({ code, language, lineNumbers, exporting, sourceLine }: { code: string; language: string; lineNumbers: boolean; exporting: boolean; sourceLine?: number }) {
+const CodeBlock = memo(function CodeBlock({ code, language, lineNumbers, exporting, sourceLine }: { code: string; language: string; lineNumbers: boolean; exporting: boolean; sourceLine?: number }) {
   const cacheKey = codeCacheKey(code, language)
   const [html, setHtml] = useState(() => codeHtmlCache.get(cacheKey) || '')
   const [copied, setCopied] = useState(false)
@@ -129,7 +129,7 @@ function CodeBlock({ code, language, lineNumbers, exporting, sourceLine }: { cod
     <div className="code-header"><span>{language || 'text'}</span>{!exporting && <button className="code-copy" type="button" onClick={() => { void navigator.clipboard.writeText(code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1800) }) }} aria-label="复制代码">{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? '已复制' : '复制'}</button>}</div>
     {html ? <div className="code-highlight" dangerouslySetInnerHTML={{ __html: html }} /> : <pre><code>{code}</code></pre>}
   </div>
-}
+})
 
 function TaskCheckbox({ checked, onToggle }: { checked?: boolean; onToggle?: MarkdownViewProps['onToggleTask'] }) {
   const line = useContext(TaskLineContext)
@@ -334,30 +334,78 @@ const exportComponents: Components = {
   div: MarkdownDiv,
 }
 
-export function MarkdownView({ content, notePath, assets, lineNumbers, fontSize, noteTitles, onNavigate, onToggleTask, onEditTable, onEditDrawing, onDeleteDrawing, onOpenHtml, drawingVersion = 0, exporting = false, dark = false, strictLineBreaks = false, autoParseLinks = false, annotations }: MarkdownViewProps) {
+type HastNode = { type: string; tagName?: string; properties?: Record<string, unknown>; children?: HastNode[] }
+const CHUNK_THRESHOLD = 40
+const CHUNK_TARGET = 16
+const CHUNK_MAX = 24
+
+function rehypeChunkBlocks() {
+  return (tree: HastNode) => {
+    const children = tree.children
+    if (!children || children.length <= CHUNK_THRESHOLD) return
+    let elementCount = 0
+    for (const child of children) {
+      if (child.type === 'element') elementCount++
+    }
+    if (elementCount <= CHUNK_THRESHOLD) return
+    const chunks: HastNode[] = []
+    let bucket: HastNode[] = []
+    let bucketElements = 0
+    for (const child of children) {
+      if (child.type === 'element' && bucketElements >= CHUNK_TARGET && (bucketElements >= CHUNK_MAX || /^h[1-3]$/.test(child.tagName || ''))) {
+        chunks.push({ type: 'element', tagName: 'div', properties: { className: ['md-chunk'] }, children: bucket })
+        bucket = []
+        bucketElements = 0
+      }
+      bucket.push(child)
+      if (child.type === 'element') bucketElements++
+    }
+    if (bucket.length) {
+      chunks.push({ type: 'element', tagName: 'div', properties: { className: ['md-chunk'] }, children: bucket })
+    }
+    tree.children = chunks
+  }
+}
+
+const previewRehypePlugins = [rehypeChunkBlocks]
+
+export const MarkdownView = memo(function MarkdownView({ content, notePath, assets, lineNumbers, fontSize, noteTitles, onNavigate, onToggleTask, onEditTable, onEditDrawing, onDeleteDrawing, onOpenHtml, drawingVersion = 0, exporting = false, dark = false, strictLineBreaks = false, autoParseLinks = false, annotations }: MarkdownViewProps) {
   const [imagePreview, setImagePreview] = useState<{ src: string; alt: string } | null>(null)
   useEffect(() => { setImagePreview(null) }, [notePath, exporting])
+  const callbacksRef = useRef({ onNavigate, onToggleTask, onEditTable, onEditDrawing, onDeleteDrawing, onOpenHtml })
+  callbacksRef.current = { onNavigate, onToggleTask, onEditTable, onEditDrawing, onDeleteDrawing, onOpenHtml }
+  const hasNavigate = Boolean(onNavigate)
+  const hasToggleTask = Boolean(onToggleTask)
+  const hasEditTable = Boolean(onEditTable)
+  const hasEditDrawing = Boolean(onEditDrawing)
+  const hasDeleteDrawing = Boolean(onDeleteDrawing)
+  const hasOpenHtml = Boolean(onOpenHtml)
   const remarkPlugins = strictLineBreaks ? breakRemarkPlugins : defaultRemarkPlugins
+  const rehypePlugins = exporting ? undefined : previewRehypePlugins
   const components = exporting ? exportComponents : previewComponents
   const render = useMemo<MarkdownRenderContextValue>(() => ({
     notePath,
     assets,
     lineNumbers,
     noteTitles,
-    onNavigate,
-    onToggleTask,
-    onEditTable,
-    onEditDrawing,
-    onDeleteDrawing,
-    onOpenHtml,
+    onNavigate: hasNavigate ? path => callbacksRef.current.onNavigate?.(path) : undefined,
+    onToggleTask: hasToggleTask ? (line, checked) => callbacksRef.current.onToggleTask?.(line, checked) : undefined,
+    onEditTable: hasEditTable ? (startLine, action) => callbacksRef.current.onEditTable?.(startLine, action) : undefined,
+    onEditDrawing: hasEditDrawing ? path => callbacksRef.current.onEditDrawing?.(path) : undefined,
+    onDeleteDrawing: hasDeleteDrawing ? path => callbacksRef.current.onDeleteDrawing?.(path) : undefined,
+    onOpenHtml: hasOpenHtml ? path => callbacksRef.current.onOpenHtml?.(path) : undefined,
     drawingVersion,
     exporting,
     dark,
     autoParseLinks,
     openImage: (src, alt) => setImagePreview({ src, alt }),
-  }), [notePath, assets, lineNumbers, noteTitles, onNavigate, onToggleTask, onEditTable, onEditDrawing, onDeleteDrawing, onOpenHtml, drawingVersion, exporting, dark, autoParseLinks])
-  return <MarkdownRenderContext.Provider value={render}><div className="markdown-body" style={!exporting && fontSize !== undefined ? { fontSize } : undefined}><ReactMarkdown remarkPlugins={remarkPlugins} skipHtml components={components}>{content}</ReactMarkdown>{imagePreview && <ImagePreview src={imagePreview.src} alt={imagePreview.alt} onClose={() => setImagePreview(null)} />}{!exporting && annotations}</div></MarkdownRenderContext.Provider>
-}
+  }), [notePath, assets, lineNumbers, noteTitles, hasNavigate, hasToggleTask, hasEditTable, hasEditDrawing, hasDeleteDrawing, hasOpenHtml, drawingVersion, exporting, dark, autoParseLinks])
+  const markdown = useMemo(
+    () => <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} skipHtml components={components}>{content}</ReactMarkdown>,
+    [content, remarkPlugins, rehypePlugins, components]
+  )
+  return <MarkdownRenderContext.Provider value={render}><div className="markdown-body" style={!exporting && fontSize !== undefined ? { fontSize } : undefined}>{markdown}{imagePreview && <ImagePreview src={imagePreview.src} alt={imagePreview.alt} onClose={() => setImagePreview(null)} />}{!exporting && annotations}</div></MarkdownRenderContext.Provider>
+})
 
 function decodeSafe(value: string) { try { return decodeURIComponent(value) } catch { return value } }
 

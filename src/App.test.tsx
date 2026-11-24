@@ -9,7 +9,14 @@ import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
 import { readShareTarget } from './shareLink'
 
 vi.mock('./components/Editor', () => ({
-  Editor: ({ value, onChange, fontSize }: { value: string; onChange: (value: string) => void; fontSize: number }) => <textarea className="cm-editor" aria-label="笔记源码" style={{ fontSize }} value={value} onChange={event => onChange(event.target.value)} />,
+  Editor: ({ value, onChange, onDocChange, fontSize }: { value: string; onChange: (value: string) => void; onDocChange?: (getDoc: () => string) => void; fontSize: number }) => <textarea className="cm-editor" aria-label="笔记源码" style={{ fontSize }} value={value} onChange={event => {
+    if (event.currentTarget.dataset.lazy === '1' && onDocChange) {
+      const next = event.target.value
+      onDocChange(() => next)
+      return
+    }
+    onChange(event.target.value)
+  }} />,
 }))
 vi.mock('./components/MarkdownView', () => ({ MarkdownView: ({ content, fontSize, strictLineBreaks, autoParseLinks }: { content: string; fontSize?: number; strictLineBreaks?: boolean; autoParseLinks?: boolean }) => <article data-testid="preview" data-strict-breaks={strictLineBreaks ? 'true' : 'false'} data-auto-links={autoParseLinks ? 'true' : 'false'} style={{ fontSize }}>{content}</article> }))
 vi.mock('./components/TasksView', () => ({ TasksView: () => <div data-testid="tasks-view" /> }))
@@ -1812,5 +1819,26 @@ describe('App command settings', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
     expect(server.savedSettings()).toMatchObject({ commandBlacklist: DEFAULT_COMMAND_BLACKLIST, commandWhitelist: ['echo', 'git'] })
+  })
+})
+
+describe('App debounced editor sync', () => {
+  it('flushes lazy editor content without data loss when saving or switching tabs before the debounce timer fires', async () => {
+    const server = createServer([sampleNote('另一篇.md', '# 另一篇\n')], [], { multiTabs: true })
+    const editor = await openApp(server)
+    editor.dataset.lazy = '1'
+    fireEvent.change(editor, { target: { value: '# 立即保存的内容\n' } })
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    await waitFor(() => expect(server.writes).toHaveLength(1))
+    expect(server.writes[0].content).toBe('# 立即保存的内容\n')
+
+    fireEvent.change(editor, { target: { value: '# 切 Tab 前未防抖的内容\n' } })
+    fireEvent.click(screen.getByRole('button', { name: named('另一篇') }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '笔记源码' })).toHaveValue('# 另一篇\n'))
+    await waitFor(() => expect(server.writes).toHaveLength(2))
+    expect(server.writes[1].content).toBe('# 切 Tab 前未防抖的内容\n')
+
+    fireEvent.click(openTabs().getByRole('tab', { name: '测试' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '笔记源码' })).toHaveValue('# 切 Tab 前未防抖的内容\n'))
   })
 })

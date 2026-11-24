@@ -2,7 +2,7 @@ export const anchorTextLimit = 80
 export const annotationColors = ['#e3b341', '#e38b8b', '#7dba8d', '#7aa2e3', '#c49be0', '#e0a15a'] as const
 export const annotationStrokePixels = [2, 4, 8] as const
 
-export type AnchorCandidate = { line: number; text: string }
+export type AnchorCandidate = { line: number; text?: string; getText?: () => string; getFingerprint?: () => string }
 export type AnchorBox = { left: number; top: number; width: number }
 
 export function anchorFingerprint(text: string) {
@@ -13,18 +13,29 @@ export function highlightStyleName(color: string) {
   return `echo-annotation-${color.replace('#', '').toLowerCase()}`
 }
 
+function candidateFingerprint(anchor: AnchorCandidate) {
+  if (anchor.getFingerprint) return anchor.getFingerprint()
+  return anchorFingerprint(anchor.getText ? anchor.getText() : (anchor.text ?? ''))
+}
+
 // Same-line matches prefer the last candidate so an inner block wins over its container.
-export function locateAnchor<T extends AnchorCandidate>(anchors: readonly T[], anchorLine: number, anchorText: string): T | null {
+export function locateAnchor<T extends AnchorCandidate>(
+  anchors: readonly T[],
+  anchorLine: number,
+  anchorText: string,
+  byLine?: ReadonlyMap<number, readonly T[]>
+): T | null {
   const fingerprint = anchorFingerprint(anchorText)
+  const sameLineCandidates = byLine ? (byLine.get(anchorLine) ?? []) : anchors
   let sameLine: T | null = null
-  for (const anchor of anchors) {
-    if (anchor.line === anchorLine && anchorFingerprint(anchor.text) === fingerprint) sameLine = anchor
+  for (const anchor of sameLineCandidates) {
+    if (anchor.line === anchorLine && candidateFingerprint(anchor) === fingerprint) sameLine = anchor
   }
   if (sameLine) return sameLine
   let best: T | null = null
   let bestDistance = Infinity
   for (const anchor of anchors) {
-    if (anchorFingerprint(anchor.text) !== fingerprint) continue
+    if (candidateFingerprint(anchor) !== fingerprint) continue
     const distance = Math.abs(anchor.line - anchorLine)
     if (distance < bestDistance) {
       best = anchor

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent as ReactDragEvent, ReactNode } from 'react'
+import type { CSSProperties, DragEvent as ReactDragEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MotionConfig, AnimatePresence, motion } from 'motion/react'
 import { PanelLeft, ChevronRight, Download, Bell, Sun, Moon, Check, Cloud, LoaderCircle, FileText, FileType, Plus, FolderOpen, FolderPlus, Tag, MoreHorizontal, Pencil, ArrowRightLeft, Trash2, Unlink, X, AlertTriangle, RotateCcw, Copy, CheckCheck, BookOpen, ListTree, Maximize2, Focus, PenTool, Bot, Workflow, Highlighter, Eye, EyeOff, History, Info, GitCompare, Share2 } from 'lucide-react'
@@ -64,6 +64,7 @@ function completeSettings(value?: Partial<Settings> | null): Settings {
   const commandWhitelist = stringList(value?.commandWhitelist, [])
   return { ...defaults, ...value, shortcuts, uiStyle, uiFont, uiFontWeight, noteWidth, scanExcludes, commandBlacklist, commandWhitelist, autoParseLinks: value?.autoParseLinks === true, versionRepoEnabled: value?.versionRepoEnabled === true, autoVersionDaily: value?.autoVersionDaily !== false, maxTabs: tabLimit(value?.maxTabs) }
 }
+const hiddenPaneStyle: CSSProperties = { position: 'absolute', inset: 0, visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
 const defaultMaxTabs = 10
 const tabsKey = 'echo:tabs'
 function tabLimit(value: unknown) {
@@ -210,6 +211,9 @@ export default function App() {
   const saveQueues = useRef(new Map<string, Promise<void>>())
   const switchGen = useRef(0)
   const draftTimer = useRef(0)
+  const contentSyncTimer = useRef(0)
+  const autosaveTimer = useRef(0)
+  const pendingDocRef = useRef<{ path: string; getDoc: () => string } | null>(null)
   const [switchingPath, setSwitchingPath] = useState<string | null>(null)
   const [switchLoaderPath, setSwitchLoaderPath] = useState<string | null>(null)
   const externalRefreshTimer = useRef<number | undefined>(undefined)
@@ -226,9 +230,23 @@ export default function App() {
     setTabs(next)
     setTempMdPath(current => current && next.includes(current) ? current : null)
   }, [setTempMdPath])
-  const contentRef = useRef(content); contentRef.current = content
+  const contentRef = useRef(content)
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty
   const conflictRef = useRef(conflict); conflictRef.current = conflict
+  const flushPendingContent = useCallback((commitState = true) => {
+    window.clearTimeout(contentSyncTimer.current)
+    contentSyncTimer.current = 0
+    const pending = pendingDocRef.current
+    if (!pending) return contentRef.current
+    pendingDocRef.current = null
+    const current = noteRef.current
+    if (!current || current.path !== pending.path) return contentRef.current
+    const value = pending.getDoc()
+    contentRef.current = value
+    if (commitState) setContent(value)
+    tabMemory.current.set(current.path, { note: current, content: value, dirty: dirtyRef.current, conflict: conflictRef.current })
+    return value
+  }, [])
   const flight = useRef<Promise<void> | null>(null)
   const mounted = useRef(true)
   const previewRef = useRef<HTMLDivElement>(null)
@@ -253,13 +271,21 @@ export default function App() {
   const appearance = appearancePreview || settings
   const dark = appearance.theme === 'dark' || (appearance.theme === 'system' && systemDark)
   const toast = useCallback((text: string, error = false) => { const id = Date.now() + Math.random(); setToasts(v => [...v.slice(-3), { id, text, error }]); setTimeout(() => setToasts(v => v.filter(t => t.id !== id)), error ? 8000 : 4200) }, [])
-  const run = (action: () => Promise<unknown>) => { void action().catch(error => toast((error as Error).message, true)) }
+  const run = useCallback((action: () => Promise<unknown>) => { void action().catch(error => toast((error as Error).message, true)) }, [toast])
   const ask = (p: Prompt) => new Promise<string | null>(resolve => { promptResolve.current = resolve; setPromptValue(p.value || ''); setPrompt(p) })
   const closePrompt = (value: string | null) => { setPrompt(null); promptResolve.current(value) }
   const showNoteRef = useRef<(next: Note, content: string, isDirty: boolean, nextConflict: Note | null) => void>(() => {})
   const writeDraftRef = useRef<(path: string, content: string, revision: string) => void>(() => {})
   const rememberActiveRef = useRef<() => void>(() => {})
+  const scheduleAutosaveRef = useRef<() => void>(() => {})
   showNoteRef.current = (next, content, isDirty, nextConflict) => {
+    window.clearTimeout(contentSyncTimer.current)
+    contentSyncTimer.current = 0
+    window.clearTimeout(draftTimer.current)
+    draftTimer.current = 0
+    window.clearTimeout(autosaveTimer.current)
+    autosaveTimer.current = 0
+    pendingDocRef.current = null
     noteRef.current = next
     contentRef.current = content
     dirtyRef.current = isDirty
@@ -280,6 +306,7 @@ export default function App() {
     }
     if (!settingsRef.current.multiTabs) return
     applyTabs(pushTab(tabsRef.current, next.path, max))
+    if (isDirty) scheduleAutosaveRef.current()
   }
   writeDraftRef.current = (path, content, revision) => {
     window.clearTimeout(draftTimer.current)
@@ -287,6 +314,7 @@ export default function App() {
     catch { toast('本地草稿空间不足，请及时保存笔记。', true) }
   }
   rememberActiveRef.current = () => {
+    flushPendingContent(false)
     const current = noteRef.current
     if (!current) return
     if (previewRef.current) previewScrolls.current.set(current.path, previewRef.current.scrollTop)
@@ -305,6 +333,7 @@ export default function App() {
     return { notes: notesList, tree: treeList }
   }, [])
   const saveActive = useCallback(async (force = false): Promise<void> => {
+    flushPendingContent()
     const current = noteRef.current
     if (agentPendingRef.current || !current || !dirtyRef.current) return
     if (conflictRef.current && !force) { setConflict(conflictRef.current); return Promise.reject(new Error('请先解决笔记版本冲突。')) }
@@ -368,7 +397,7 @@ export default function App() {
     saveQueues.current.set(path, pending.catch(() => {}))
     flight.current = pending
     try { await pending } finally { if (flight.current === pending) flight.current = null }
-  }, [refresh])
+  }, [refresh, flushPendingContent])
   async function prepareRepositorySwitch() {
     agentInterrupt.current()
     await saveActive()
@@ -393,26 +422,37 @@ export default function App() {
     if (cached) {
       showNoteRef.current(cached.note, cached.content, cached.dirty, cached.conflict)
       setSwitchingPath(null)
-    } else if (leaving && leaving.path !== path) setSwitchingPath(path)
+      const verify = async () => {
+        if (!mounted.current || switchGen.current !== gen) return
+        try {
+          const next = await api<Note>(`/notes?path=${query(path)}`)
+          if (!mounted.current || switchGen.current !== gen) return
+          const mem = tabMemory.current.get(path)
+          const live = noteRef.current?.path === path
+          const isDirty = live ? dirtyRef.current : Boolean(mem?.dirty)
+          if (isDirty) {
+            const baseRevision = (live ? noteRef.current?.revision : mem?.note.revision) || ''
+            if (baseRevision && baseRevision !== next.revision) {
+              if (live) { setConflict(next); conflictRef.current = next }
+              const current = tabMemory.current.get(path)
+              if (current) tabMemory.current.set(path, { ...current, conflict: next })
+            }
+            return
+          }
+          if (live && (noteRef.current?.revision !== next.revision || contentRef.current !== next.content)) showNoteRef.current(next, next.content, false, null)
+        } catch { /* keep cached tab visible when background check fails */ }
+      }
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => { void verify() })
+      } else {
+        window.setTimeout(() => { void verify() }, 60)
+      }
+      return cached.note
+    }
+    if (leaving && leaving.path !== path) setSwitchingPath(path)
     const next = await api<Note>(`/notes?path=${query(path)}`)
     if (!mounted.current || switchGen.current !== gen) return next
     setSwitchingPath(current => current === path ? null : current)
-    const mem = tabMemory.current.get(path)
-    const live = noteRef.current?.path === path
-    const isDirty = live ? dirtyRef.current : Boolean(mem?.dirty)
-    if (cached) {
-      if (isDirty) {
-        const baseRevision = (live ? noteRef.current?.revision : mem?.note.revision) || ''
-        if (baseRevision && baseRevision !== next.revision) {
-          if (live) { setConflict(next); conflictRef.current = next }
-          const current = tabMemory.current.get(path)
-          if (current) tabMemory.current.set(path, { ...current, conflict: next })
-        }
-        return next
-      }
-      if (live && (noteRef.current?.revision !== next.revision || contentRef.current !== next.content)) showNoteRef.current(next, next.content, false, null)
-      return next
-    }
     const stored = localStorage.getItem(draftKey(path))
     if (stored) {
       try {
@@ -638,9 +678,31 @@ export default function App() {
       tabMemory.current.delete(oldest)
     }
   }, [settings.maxTabs, officePath, applyTabs])
-  useEffect(() => { if (!dirty || conflict || conflictRef.current || agentPending) return; const id = setTimeout(() => { void saveActive().catch(() => {}) }, 800); return () => clearTimeout(id) }, [content, dirty, conflict, agentPending, saveActive])
+  const scheduleAutosave = useCallback(() => {
+    window.clearTimeout(autosaveTimer.current)
+    if (!dirtyRef.current || conflictRef.current || agentPendingRef.current) {
+      autosaveTimer.current = 0
+      return
+    }
+    autosaveTimer.current = window.setTimeout(() => {
+      autosaveTimer.current = 0
+      if (!dirtyRef.current || conflictRef.current || agentPendingRef.current) return
+      void saveActive().catch(() => {})
+    }, 800)
+  }, [saveActive])
+  scheduleAutosaveRef.current = scheduleAutosave
+  useEffect(() => {
+    if (!dirty || conflict || conflictRef.current || agentPending) {
+      window.clearTimeout(autosaveTimer.current)
+      autosaveTimer.current = 0
+      return
+    }
+    scheduleAutosave()
+    return () => { window.clearTimeout(autosaveTimer.current) }
+  }, [dirty, conflict, agentPending, scheduleAutosave])
   useEffect(() => {
     const before = (e: BeforeUnloadEvent) => {
+      flushPendingContent()
       const current = noteRef.current
       if (current && dirtyRef.current) writeDraftRef.current(current.path, contentRef.current, current.revision)
       if (dirtyRef.current) { e.preventDefault(); e.returnValue = '' }
@@ -652,7 +714,7 @@ export default function App() {
     }
     window.addEventListener('beforeunload', before); window.addEventListener('keydown', key)
     return () => { window.removeEventListener('beforeunload', before); window.removeEventListener('keydown', key) }
-  }, [saveActive, toast, focusMode, dialog, manage, drawing, fullscreenPreview])
+  }, [saveActive, flushPendingContent, toast, focusMode, dialog, manage, drawing, fullscreenPreview])
   useEffect(() => { if (view !== 'note' || officePath || tempMdPath || !note) setFocusMode(false) }, [view, officePath, tempMdPath, note])
   useEffect(() => {
     if (!switchingPath) { setSwitchLoaderPath(null); return }
@@ -681,8 +743,11 @@ export default function App() {
       if (claimed.length) { toast(`${claimed.length} 项计划已到提醒时间，可在右上角提醒中心查看。`); if ('Notification' in window && Notification.permission === 'granted') new Notification('Echo · 计划提醒', { body: claimed.length === 1 ? claimed[0].text : `${claimed.length} 项计划需要关注。`, tag: 'echo-reminders' }) }
     })()
   }, [reminders, toast])
-  const changeContent = (value: string) => {
-    setContent(value); contentRef.current = value; setDirty(true); dirtyRef.current = true; setSaveError('')
+  const changeContent = useCallback((value: string) => {
+    window.clearTimeout(contentSyncTimer.current)
+    contentSyncTimer.current = 0
+    pendingDocRef.current = null
+    setContent(value); contentRef.current = value; setDirty(true); dirtyRef.current = true; setSaveError(prev => prev ? '' : prev)
     const current = noteRef.current
     if (!current) return
     tabMemory.current.set(current.path, { note: current, content: value, dirty: true, conflict: conflictRef.current })
@@ -691,14 +756,37 @@ export default function App() {
       if (noteRef.current?.path !== current.path || contentRef.current !== value) return
       writeDraftRef.current(current.path, value, noteRef.current.revision)
     }, 300)
-  }
-  function editTable(startLine: number, action: TableEditAction) {
+    scheduleAutosave()
+  }, [scheduleAutosave])
+  const handleDocChange = useCallback((getDoc: () => string) => {
+    const current = noteRef.current
+    if (!current) return
+    dirtyRef.current = true
+    setDirty(true)
+    setSaveError(prev => prev ? '' : prev)
+    pendingDocRef.current = { path: current.path, getDoc }
+    window.clearTimeout(contentSyncTimer.current)
+    contentSyncTimer.current = window.setTimeout(() => {
+      flushPendingContent()
+    }, 200)
+    window.clearTimeout(draftTimer.current)
+    draftTimer.current = window.setTimeout(() => {
+      if (noteRef.current?.path !== current.path) return
+      const value = flushPendingContent()
+      if (noteRef.current?.path !== current.path) return
+      writeDraftRef.current(current.path, value, noteRef.current.revision)
+    }, 300)
+    scheduleAutosave()
+  }, [flushPendingContent, scheduleAutosave])
+  const editTable = useCallback((startLine: number, action: TableEditAction) => {
+    flushPendingContent()
     const next = applyTableEdit(contentRef.current, startLine, action)
     if (!next || next === contentRef.current) return
     if (editorController.current) editorController.current.replaceDoc(next)
     else changeContent(next)
-  }
+  }, [changeContent, flushPendingContent])
   function saveNoteTitle(title: string) {
+    flushPendingContent()
     const current = noteRef.current
     if (!current) return
     const nextContent = applyNoteTitle(contentRef.current, title)
@@ -709,19 +797,19 @@ export default function App() {
     if (nextContent !== contentRef.current) changeContent(nextContent)
     void saveActive().catch(error => toast(error.message, true))
   }
-  function scrollPreviewHeading(line: number) {
+  const scrollPreviewHeading = useCallback((line: number) => {
     const heading = previewRef.current?.querySelector<HTMLElement>(`[data-heading-line="${line}"]`)
-    heading?.scrollIntoView({ block: 'start', behavior: settings.animations && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' })
+    heading?.scrollIntoView({ block: 'start', behavior: settingsRef.current.animations && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' })
     if (mode !== 'source') heading?.focus({ preventScroll: true })
-  }
-  function navigateHeading(line: number) {
+  }, [mode])
+  const navigateHeading = useCallback((line: number) => {
     if (mode === 'source') {
       sourceArea.current?.querySelector('.cm-editor')?.dispatchEvent(new CustomEvent('echo:goto-line', { detail: line, bubbles: true }))
-      if (settings.sourceSplitPreview) scrollPreviewHeading(line)
+      if (settingsRef.current.sourceSplitPreview) scrollPreviewHeading(line)
     } else scrollPreviewHeading(line)
     if (matchMedia('(max-width: 760px)').matches) setOutlineOpen(false)
-  }
-  function closeOutline() { setOutlineOpen(false); outlineButton.current?.focus() }
+  }, [mode, scrollPreviewHeading])
+  const closeOutline = useCallback(() => { setOutlineOpen(false); outlineButton.current?.focus() }, [])
   function closeFullscreenPreview() { setFullscreenPreview(false); fullscreenButton.current?.focus() }
   function exitFocusMode() { setFocusMode(false); focusButton.current?.focus() }
   async function createNote(parent = '') {
@@ -765,19 +853,20 @@ export default function App() {
     if (matchMedia('(max-width: 760px)').matches) setSidebarOpen(false)
     toast('Draw.io 图表已创建。')
   }
-  function editDrawing(path: string) {
+  const editDrawing = useCallback((path: string) => {
     if (document.fullscreenElement) { setFullscreenPreview(false); void document.exitFullscreen().catch(() => {}) }
     setOfficePath(null)
     setDrawing({ path, editing: true })
-  }
-  function askDeleteDrawing(path: string) {
+  }, [])
+  const askDeleteDrawing = useCallback((path: string) => {
     setDrawingDelete(path)
-  }
+  }, [])
   async function confirmDeleteDrawing(mode: 'file' | 'reference') {
     const path = drawingDelete
     const notePath = noteRef.current?.path
     if (!path || !notePath) { setDrawingDelete(null); return }
     setDrawingDelete(null)
+    flushPendingContent()
     const current = contentRef.current
     const next = mode === 'file'
       ? removeAllDrawingReferences(current, notePath, path)
@@ -802,7 +891,13 @@ export default function App() {
     setDrawing({ path: created.path, editing: true })
     return created.markdownPath
   }
-  function clearActive() { editorController.current = null; noteRef.current = null; contentRef.current = ''; dirtyRef.current = false; setNote(null); setContent(''); setDirty(false); setSaveError('') }
+  function clearActive() {
+    window.clearTimeout(contentSyncTimer.current); contentSyncTimer.current = 0
+    window.clearTimeout(draftTimer.current); draftTimer.current = 0
+    window.clearTimeout(autosaveTimer.current); autosaveTimer.current = 0
+    pendingDocRef.current = null
+    editorController.current = null; noteRef.current = null; contentRef.current = ''; dirtyRef.current = false; setNote(null); setContent(''); setDirty(false); setSaveError('')
+  }
   async function closeTab(path: string) {
     if (!tabsRef.current.includes(path)) return
     const closingTemp = isTempMarkdownPath(path) && tempMdPathRef.current === path
@@ -889,7 +984,7 @@ export default function App() {
   async function deletePlan(plan: Plan) { await api(`/plans?id=${query(plan.id)}`, json('DELETE')); await refresh() }
   async function saveCustomTask(task: CustomTaskDraft) { await api<CustomTask>('/custom-tasks', json(task.id ? 'PUT' : 'POST', task)); await refresh() }
   async function deleteCustomTask(task: CustomTask) { await api(`/custom-tasks?id=${query(task.id)}`, json('DELETE')); await refresh() }
-  async function upload(file: File) { const path = noteRef.current?.path; if (!path) throw new Error('请先新建笔记。'); uploadsInFlight.current++; try { const body = new FormData(); body.append('file', file); const result = await api<{ markdownPath: string }>(`/assets?notePath=${query(path)}`, { method: 'POST', body }); return result.markdownPath } finally { uploadsInFlight.current-- } }
+  const upload = useCallback(async (file: File) => { const path = noteRef.current?.path; if (!path) throw new Error('请先新建笔记。'); uploadsInFlight.current++; try { const body = new FormData(); body.append('file', file); const result = await api<{ markdownPath: string }>(`/assets?notePath=${query(path)}`, { method: 'POST', body }); return result.markdownPath } finally { uploadsInFlight.current-- } }, [])
   async function openLocalDirectory() {
     if (openingDirectory) return
     setOpeningDirectory(true)
@@ -978,6 +1073,7 @@ export default function App() {
   }
   function resolveAgentEdits(action: 'accept' | 'reject') {
     if (action === 'reject') {
+      flushPendingContent()
       const current = noteRef.current
       if (current && contentRef.current === current.content) { dirtyRef.current = false; setDirty(false); setSaveError(''); localStorage.removeItem(draftKey(current.path)) }
       return
@@ -1021,6 +1117,54 @@ export default function App() {
   const selectedCount = selected.length
   const showAnnotations = Boolean(annotations.state?.visible && note && annotations.state.path === note.path)
   const annotationLayer = (readOnly: boolean) => showAnnotations && annotations.state ? <AnnotationLayer items={annotations.state.items} tool={readOnly || !annotations.toolOpen ? null : annotations.tool} color={annotations.color} strokePixels={annotations.strokePixels} onCreate={annotations.create} onUpdate={annotations.update} onDelete={annotations.remove} onStaleChange={annotations.setStaleIds} /> : null
+  const inlineAnnotations = useMemo(() => annotationLayer(false), [showAnnotations, annotations.state, annotations.toolOpen, annotations.tool, annotations.color, annotations.strokePixels, annotations.create, annotations.update, annotations.remove, annotations.setStaleIds])
+  const previewVisible = mode === 'preview' || (settings.sourceSplitPreview && mode === 'source')
+  const editorVisible = mode === 'source'
+  const activeNotePath = note?.path || ''
+  const [previewSnapshot, setPreviewSnapshot] = useState<{ path: string; content: string }>({ path: '', content: '' })
+  if (previewVisible && (previewSnapshot.path !== activeNotePath || previewSnapshot.content !== content)) {
+    setPreviewSnapshot({ path: activeNotePath, content })
+  } else if (!previewVisible && previewSnapshot.path !== activeNotePath) {
+    setPreviewSnapshot({ path: activeNotePath, content: '' })
+  }
+  const retainPaths = useMemo(() => tabs.filter(path => !isTempMarkdownPath(path) && !isLibraryDocumentPath(path)).join('\n'), [tabs])
+  const noteStats = useMemo(() => {
+    let chars = 0
+    let lines = 1
+    for (let i = 0; i < content.length; i++) {
+      const code = content.charCodeAt(i)
+      if (code === 10) { lines++; continue }
+      if (code === 32 || code === 9 || code === 13 || code === 11 || code === 12) continue
+      if (code >= 127 && /\s/.test(content[i])) continue
+      chars++
+    }
+    return { chars: chars.toLocaleString(), lines }
+  }, [content])
+  const modifiedLabel = useMemo(
+    () => note?.modified ? new Date(note.modified).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+    [note?.modified]
+  )
+  const openOfficeRef = useRef(openOffice)
+  openOfficeRef.current = openOffice
+  const updateTaskRef = useRef(updateTask)
+  updateTaskRef.current = updateTask
+  const handleEditorDrawingInsert = useCallback(async () => { try { return await insertDrawing() } catch (error) { toast((error as Error).message, true); return '' } }, [toast])
+  const handleNoteReference = useCallback(() => new Promise<string | null>(resolve => setNotePicker(current => { current?.resolve(null); return { resolve } })), [])
+  const handleDrawioReference = useCallback(() => new Promise<string | null>(resolve => setDrawioPicker(current => { current?.resolve(null); return { resolve } })), [])
+  const handleHtmlReference = useCallback(() => new Promise<string | null>(resolve => setHtmlPicker(current => { current?.resolve(null); return { resolve } })), [])
+  const handleEditorSave = useCallback(() => run(saveActive), [run, saveActive])
+  const handleEditorReady = useCallback((controller: EditorController) => { if (editorController.current === controller) return; editorController.current = controller; setEditorEpoch(value => value + 1) }, [])
+  const handleOpenHtml = useCallback((path: string) => run(() => openOfficeRef.current(path)), [run])
+  const handleNavigateNote = useCallback((path: string) => run(() => loadNote(path)), [run, loadNote])
+  const handleToggleTask = useCallback((line: number, checked: boolean) => run(async () => {
+    const currentPath = noteRef.current?.path
+    if (!currentPath) return
+    await saveActive()
+    const latest = await api<Task[]>('/tasks')
+    const task = latest.find(t => t.notePath === currentPath && t.line === line)
+    if (!task) throw new Error('任务位置发生变化，请重试。')
+    await updateTaskRef.current(task, { status: checked ? 'done' : 'todo' })
+  }), [run, saveActive])
   const tempFile = tempMdPath ? readTempMarkdown(tempMdPath) : null
   const visibleTabs = settings.multiTabs ? tabs : tabs.filter(isTempMarkdownPath)
   if (loading || fatal) return <div className="loading-screen"><Logo /><h1>echo.</h1>{fatal ? <><p role="alert">{fatal}</p><button className="button primary" onClick={() => location.reload()}>重新连接</button></> : <><LoaderCircle className="spin" size={20} /><p>正在打开你的本地空间…</p></>}</div>
@@ -1033,18 +1177,18 @@ export default function App() {
       {switchLoaderPath && view === 'note' && <div className="note-switch-progress" role="progressbar" aria-label="正在打开笔记"><i /></div>}
       {selectedCount > 0 && <div className="selection-bar"><span>已选择 {selectedCount} 篇笔记</span><button onClick={() => openClassification(true)}>批量设置分类</button><button onClick={() => { setExportNotePath(null); setExportScope('selected'); setDialog('export') }}>导出所选</button><button className="icon-button" aria-label="取消选择" onClick={() => setSelected([])}><X size={14} /></button></div>}
       {view === 'note' ? <>{tabs.filter(isTempMarkdownPath).map(path => { const file = readTempMarkdown(path); if (!file) return null; return <div key={path} className="keep-alive" hidden={tempMdPath !== path}><TempMarkdownPreview file={file} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} animations={settings.animations} onClose={() => run(() => closeTab(tempMarkdownPath(file.id)))} /></div> })}{(settings.multiTabs ? tabs.filter(isLibraryDocumentPath) : []).concat(officePath && !(settings.multiTabs && tabs.includes(officePath)) ? [officePath] : []).map(path => <div key={path} className="keep-alive" hidden={officePath !== path || Boolean(tempMdPath)}>{isHtmlPath(path) ? <HtmlPreview path={path} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} /> : <OfficePreview path={path} onClose={() => setOfficePath(null)} onError={message => toast(message, true)} />}</div>)}{note ? <div className="note-workspace" hidden={Boolean(tempMdPath || officePath)}>{switchLoaderPath && <div className="note-switch-mask" role="status"><LoaderCircle className="spin" size={18} /><span>正在打开笔记…</span></div>}<section className="note-heading"><div className="note-title-row"><NoteTitle key={note.path} title={note.title || note.path.replace(/\.md$/i, '')} onSave={saveNoteTitle} /><div className="note-title-actions">{settings.versionRepoEnabled && versionRepoReady && <NoteVersionSelect versions={noteVersions} currentId={activeVersionId} onSelect={id => run(() => restoreNoteVersion(id))} />}<button className="icon-button" aria-label="笔记操作" onClick={() => setManage({ path: note.path, type: 'note' })}><MoreHorizontal size={19} /></button></div></div><div className="note-meta"><button className="meta-button" onClick={() => openClassification()}><FolderOpen size={13} />{note.metadata.group || '未分组'}<ChevronRight size={11} /></button><span className="meta-divider" />{(note.metadata.tags ?? []).map(tag => <button className="tag" key={tag} onClick={() => setFilterTags(filterTags.includes(tag) ? filterTags.filter(t => t !== tag) : [...filterTags, tag])}># {tag}</button>)}<button className="tag-add" onClick={() => openClassification()}><Plus size={12} />{(note.metadata.tags ?? []).length ? '编辑标签' : '添加标签'}</button></div>{note.metadataError && <p className="form-error">文件头格式有误：{note.metadataError}。请在源码中修复后修改分类。</p>}</section>
-        <div className="mode-bar"><div className="mode-tabs" role="tablist" aria-label="编辑模式"><button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}><span>〈/〉</span>源码</button><button role="tab" aria-selected={mode === 'preview'} className={mode === 'preview' ? 'active' : ''} onClick={() => setMode('preview')}><BookOpen size={13} />预览</button></div><button ref={fullscreenButton} type="button" className="outline-toggle" aria-label="全屏预览" onClick={() => setFullscreenPreview(true)}><Maximize2 size={15} />全屏</button><button ref={focusButton} type="button" className="outline-toggle" aria-label="聚焦" aria-pressed={focusMode} onClick={() => setFocusMode(open => !open)}><Focus size={15} />聚焦</button>{mode === 'preview' && <button type="button" className="outline-toggle" aria-label="标注" aria-expanded={annotations.toolOpen} onClick={() => { void annotations.toggleTool().catch(() => {}) }}><Highlighter size={15} />标注</button>}<button ref={outlineButton} type="button" className="outline-toggle" aria-label="导航" aria-expanded={outlineOpen} aria-controls="note-outline" onClick={() => setOutlineOpen(open => !open)}><ListTree size={15} />导航</button><button type="button" className="outline-toggle" aria-label="分享" title="生成分享链接" onClick={() => run(shareCurrentNote)}><Share2 size={15} />分享</button></div>
+        <div className="mode-bar"><div className="mode-tabs" role="tablist" aria-label="编辑模式"><button role="tab" aria-selected={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => setMode('source')}><span>〈/〉</span>源码</button><button role="tab" aria-selected={mode === 'preview'} className={mode === 'preview' ? 'active' : ''} onClick={() => { flushPendingContent(); setMode('preview') }}><BookOpen size={13} />预览</button></div><button ref={fullscreenButton} type="button" className="outline-toggle" aria-label="全屏预览" onClick={() => { flushPendingContent(); setFullscreenPreview(true) }}><Maximize2 size={15} />全屏</button><button ref={focusButton} type="button" className="outline-toggle" aria-label="聚焦" aria-pressed={focusMode} onClick={() => setFocusMode(open => !open)}><Focus size={15} />聚焦</button>{mode === 'preview' && <button type="button" className="outline-toggle" aria-label="标注" aria-expanded={annotations.toolOpen} onClick={() => { void annotations.toggleTool().catch(() => {}) }}><Highlighter size={15} />标注</button>}<button ref={outlineButton} type="button" className="outline-toggle" aria-label="导航" aria-expanded={outlineOpen} aria-controls="note-outline" onClick={() => { flushPendingContent(); setOutlineOpen(open => !open) }}><ListTree size={15} />导航</button><button type="button" className="outline-toggle" aria-label="分享" title="生成分享链接" onClick={() => run(shareCurrentNote)}><Share2 size={15} />分享</button></div>
         <div className="note-body">
           {outlineOpen && <NoteOutline key={note.path} content={content} onNavigate={navigateHeading} onClose={closeOutline} />}
           <div className={`note-content${settings.sourceSplitPreview && mode === 'source' ? ' split-preview' : ''}`}>
-            <div ref={sourceArea} className="editor-area" style={{ display: mode === 'source' ? undefined : 'none' }}><Editor path={note.path} retainPaths={tabs.filter(path => !isTempMarkdownPath(path) && !isLibraryDocumentPath(path)).join('\n')} visible={!tempMdPath && !officePath && view === 'note'} value={content} onChange={changeContent} fontSize={appearance.editorFontSize} lineNumbers={settings.editorLineNumbers} dark={dark} shortcuts={settings.shortcuts} onUpload={upload} onDrawingInsert={async () => { try { return await insertDrawing() } catch (error) { toast((error as Error).message, true); return '' } }} onNoteReference={() => new Promise(resolve => setNotePicker(current => { current?.resolve(null); return { resolve } }))} onDrawioReference={() => new Promise(resolve => setDrawioPicker(current => { current?.resolve(null); return { resolve } }))} onHtmlReference={() => new Promise(resolve => setHtmlPicker(current => { current?.resolve(null); return { resolve } }))} onSave={() => run(saveActive)} onReady={controller => { if (editorController.current === controller) return; editorController.current = controller; setEditorEpoch(value => value + 1) }} /></div><div ref={previewRef} className={`preview-area${annotations.toolOpen && mode === 'preview' ? ' annotating' : ''}`} style={{ display: mode === 'preview' || (settings.sourceSplitPreview && mode === 'source') ? undefined : 'none' }}>{annotations.toolOpen && mode === 'preview' && <AnnotationToolbar tool={annotations.tool} setTool={annotations.setTool} color={annotations.color} setColor={annotations.setColor} strokePixels={annotations.strokePixels} setStrokePixels={annotations.setStrokePixels} canUndo={annotations.undoCount > 0} onUndo={() => { void annotations.undo().catch(() => {}) }} onDone={annotations.closeTool} staleCount={annotations.staleIds.length} onClearStale={() => { void annotations.removeMany(annotations.staleIds) }} />}<MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={path => run(() => openOffice(path))} onEditTable={settings.sourceSplitPreview && mode === 'source' ? editTable : undefined} onNavigate={path => run(() => loadNote(path))} onToggleTask={(line, checked) => run(async () => { await saveActive(); const latest = await api<Task[]>('/tasks'); const task = latest.find(t => t.notePath === note.path && t.line === line); if (!task) throw new Error('任务位置发生变化，请重试。'); await updateTask(task, { status: checked ? 'done' : 'todo' }) })} annotations={annotationLayer(false)} /></div>
+            <div ref={sourceArea} className="editor-area" style={editorVisible ? undefined : hiddenPaneStyle} aria-hidden={!editorVisible || undefined}><Editor path={note.path} retainPaths={retainPaths} visible={!tempMdPath && !officePath && view === 'note'} value={content} onChange={changeContent} onDocChange={handleDocChange} fontSize={appearance.editorFontSize} lineNumbers={settings.editorLineNumbers} dark={dark} shortcuts={settings.shortcuts} onUpload={upload} onDrawingInsert={handleEditorDrawingInsert} onNoteReference={handleNoteReference} onDrawioReference={handleDrawioReference} onHtmlReference={handleHtmlReference} onSave={handleEditorSave} onReady={handleEditorReady} /></div><div ref={previewRef} className={`preview-area${annotations.toolOpen && mode === 'preview' ? ' annotating' : ''}${showAnnotations ? ' has-annotations' : ''}`} style={previewVisible ? undefined : hiddenPaneStyle} aria-hidden={!previewVisible || undefined}>{annotations.toolOpen && mode === 'preview' && <AnnotationToolbar tool={annotations.tool} setTool={annotations.setTool} color={annotations.color} setColor={annotations.setColor} strokePixels={annotations.strokePixels} setStrokePixels={annotations.setStrokePixels} canUndo={annotations.undoCount > 0} onUndo={() => { void annotations.undo().catch(() => {}) }} onDone={annotations.closeTool} staleCount={annotations.staleIds.length} onClearStale={() => { void annotations.removeMany(annotations.staleIds) }} />}<MarkdownView content={previewSnapshot.content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={handleOpenHtml} onEditTable={settings.sourceSplitPreview && mode === 'source' ? editTable : undefined} onNavigate={handleNavigateNote} onToggleTask={handleToggleTask} annotations={inlineAnnotations} /></div>
           </div>
         </div>
-        {fullscreenPreview && createPortal(<FullscreenPreview title={note.title || note.path.replace(/\.md$/i, '')} onClose={closeFullscreenPreview}><MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={path => run(() => openOffice(path))} onNavigate={path => run(() => loadNote(path))} onToggleTask={(line, checked) => run(async () => { await saveActive(); const latest = await api<Task[]>('/tasks'); const task = latest.find(t => t.notePath === note.path && t.line === line); if (!task) throw new Error('任务位置发生变化，请重试。'); await updateTask(task, { status: checked ? 'done' : 'todo' }) })} annotations={annotationLayer(true)} /></FullscreenPreview>, document.body)}
-        <footer className="statusbar"><span><span className="local-dot" /><time dateTime={note.modified} title="最后更新">{new Date(note.modified).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</time></span><div><span>{content.replace(/\s/g, '').length.toLocaleString()} 字符</span><span>{content.split('\n').length} 行</span><span>UTF-8</span></div></footer></div> : null}{!note && !tempMdPath && !officePath && <div className="empty-state"><div className="empty-symbol"><BookOpen size={36} strokeWidth={1.3} /></div><h1>留一点空间，给新的想法。</h1><p>选择一篇笔记，或开始记录你的第一份灵感。</p><button className="button primary" onClick={() => run(createNote)}><Plus size={16} />新建笔记</button></div>}</> : view === 'calendar' ? <CalendarView notes={notes} onOpen={path => run(() => loadNote(path))} /> : view === 'plans' ? <PlansView plans={plans} onSave={savePlan} onDelete={deletePlan} /> : <TasksView tasks={tasks} customTasks={customTasks} onUpdateTask={updateTask} onNavigate={task => run(async () => { await loadNote(task.notePath); setMode('source'); setTimeout(() => { const editor = document.querySelector('.cm-editor'); editor?.dispatchEvent(new CustomEvent('echo:goto-line', { detail: task.line, bubbles: true })) }, 50) })} onSaveCustom={saveCustomTask} onDeleteCustom={deleteCustomTask} />}
+        {fullscreenPreview && createPortal(<FullscreenPreview title={note.title || note.path.replace(/\.md$/i, '')} hasAnnotations={showAnnotations} onClose={closeFullscreenPreview}><MarkdownView content={content} notePath={note.path} noteTitles={noteTitles} fontSize={appearance.editorFontSize} lineNumbers={settings.previewLineNumbers} drawingVersion={drawingVersion} dark={dark} strictLineBreaks={settings.strictLineBreaks} autoParseLinks={settings.autoParseLinks} onEditDrawing={editDrawing} onDeleteDrawing={askDeleteDrawing} onOpenHtml={handleOpenHtml} onNavigate={handleNavigateNote} onToggleTask={handleToggleTask} annotations={annotationLayer(true)} /></FullscreenPreview>, document.body)}
+        <footer className="statusbar"><span><span className="local-dot" /><time dateTime={note.modified} title="最后更新">{modifiedLabel}</time></span><div><span>{noteStats.chars} 字符</span><span>{noteStats.lines} 行</span><span>UTF-8</span></div></footer></div> : null}{!note && !tempMdPath && !officePath && <div className="empty-state"><div className="empty-symbol"><BookOpen size={36} strokeWidth={1.3} /></div><h1>留一点空间，给新的想法。</h1><p>选择一篇笔记，或开始记录你的第一份灵感。</p><button className="button primary" onClick={() => run(createNote)}><Plus size={16} />新建笔记</button></div>}</> : view === 'calendar' ? <CalendarView notes={notes} onOpen={path => run(() => loadNote(path))} /> : view === 'plans' ? <PlansView plans={plans} onSave={savePlan} onDelete={deletePlan} /> : <TasksView tasks={tasks} customTasks={customTasks} onUpdateTask={updateTask} onNavigate={task => run(async () => { await loadNote(task.notePath); setMode('source'); setTimeout(() => { const editor = document.querySelector('.cm-editor'); editor?.dispatchEvent(new CustomEvent('echo:goto-line', { detail: task.line, bubbles: true })) }, 50) })} onSaveCustom={saveCustomTask} onDeleteCustom={deleteCustomTask} />}
       </main>
       {agentConfig?.enabled && agentOpen && <div className="agent-resizer" role="separator" aria-label="调整 Agent 宽度" aria-orientation="vertical" tabIndex={0} onKeyDown={event => { if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return; const width = Math.max(280, Math.min(560, agentWidth + (event.key === 'ArrowLeft' ? 16 : -16))); setAgentWidth(width); localStorage.setItem('echo:agent-width', String(width)) }} onPointerDown={event => { const start = event.clientX; const width = agentWidth; event.currentTarget.setPointerCapture(event.pointerId); event.currentTarget.onpointermove = move => setAgentWidth(Math.max(280, Math.min(560, width + start - move.clientX))); event.currentTarget.onpointerup = move => { const value = Math.max(280, Math.min(560, width + start - move.clientX)); setAgentWidth(value); localStorage.setItem('echo:agent-width', String(value)); event.currentTarget.onpointermove = null; event.currentTarget.onpointerup = null } }} />}
-      {agentConfig?.enabled && <AgentPanel open={agentOpen} width={agentWidth} note={note ? { path: note.path, title: note.title || note.path.replace(/\.md$/i, '') } : null} getNoteContent={() => contentRef.current} editor={editorController.current} onPendingChange={setAgentPending} onEnsureSource={() => setMode('source')} onEditsResolved={resolveAgentEdits} onRegisterInterrupt={registerAgentInterrupt} onCollapse={() => { setAgentOpen(false); localStorage.setItem('echo:agent-open', '0') }} />}
+      {agentConfig?.enabled && <AgentPanel open={agentOpen} width={agentWidth} note={note ? { path: note.path, title: note.title || note.path.replace(/\.md$/i, '') } : null} getNoteContent={() => flushPendingContent()} editor={editorController.current} onPendingChange={setAgentPending} onEnsureSource={() => setMode('source')} onEditsResolved={resolveAgentEdits} onRegisterInterrupt={registerAgentInterrupt} onCollapse={() => { setAgentOpen(false); localStorage.setItem('echo:agent-open', '0') }} />}
       {dropActive && <div className="md-drop-overlay" role="status"><div className="md-drop-card"><FileText size={28} strokeWidth={1.4} /><strong>松开以预览 Markdown</strong><span>内容只保存在浏览器中，关闭标签页后清除</span></div></div>}
     </div>
     <AnimatePresence>{dialog === 'settings' && <SettingsPanel settings={settings} systemDark={systemDark} agent={agentConfig} onPreview={setAppearancePreview} onSave={saveSettings} onSaveAgent={saveAgent} beforeStorageAction={prepareStorageAction} onClose={() => { setAppearancePreview(null); setDialog(null) }} />}
@@ -1073,7 +1217,7 @@ export default function App() {
   </MotionConfig>
 }
 
-function FullscreenPreview({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+function FullscreenPreview({ title, hasAnnotations = false, onClose, children }: { title: string; hasAnnotations?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -1089,6 +1233,6 @@ function FullscreenPreview({ title, onClose, children }: { title: string; onClos
   }, [])
   return createPortal(<div ref={ref} className="fullscreen-preview" role="region" aria-label="全屏预览">
     <div className="fullscreen-preview-bar"><h2>{title}</h2><button type="button" className="outline-toggle" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => close.current()); else close.current() }}><X size={15} />退出全屏</button></div>
-    <div className="preview-area">{children}</div>
+    <div className={`preview-area${hasAnnotations ? ' has-annotations' : ''}`}>{children}</div>
   </div>, document.body)
 }

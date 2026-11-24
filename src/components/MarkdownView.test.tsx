@@ -581,3 +581,29 @@ describe('command blocks', () => {
     expect(screen.queryByRole('button', { name: '全部运行' })).not.toBeInTheDocument()
   })
 })
+
+describe('large note rendering optimizations', () => {
+  it('groups large documents into md-chunk containers in preview but flattens them when exporting', () => {
+    const content = Array.from({ length: 90 }, (_, index) => `段落 ${index + 1}`).join('\n\n')
+    const { container, rerender } = render(<MarkdownView content={content} notePath="大笔记.md" lineNumbers={false} />)
+    const chunks = container.querySelectorAll('.md-chunk')
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(container.querySelectorAll('p')).toHaveLength(90)
+    rerender(<MarkdownView content={content} notePath="大笔记.md" lineNumbers={false} exporting />)
+    expect(container.querySelectorAll('.md-chunk')).toHaveLength(0)
+    expect(container.querySelectorAll('p')).toHaveLength(90)
+  })
+
+  it('keeps parsed markdown DOM stable when callback identities or annotations change', () => {
+    const firstNavigate = vi.fn()
+    const secondNavigate = vi.fn()
+    const content = '# 标题\n\n[链接](other.md)'
+    const { container, rerender } = render(<MarkdownView content={content} notePath="笔记.md" lineNumbers={false} onNavigate={firstNavigate} />)
+    const anchor = container.querySelector('a')!
+    rerender(<MarkdownView content={content} notePath="笔记.md" lineNumbers={false} onNavigate={secondNavigate} annotations={<i>标注</i>} />)
+    expect(container.querySelector('a')).toBe(anchor)
+    fireEvent.click(anchor)
+    expect(firstNavigate).not.toHaveBeenCalled()
+    expect(secondNavigate).toHaveBeenCalledWith('other.md')
+  })
+})

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { anchorFingerprint, blockText, fromAnchorPoint, locateAnchor, offsetsToRange, rangeToOffsets, resolveHighlight, strokeWidthRatio, toAnchorPoint } from './anchor'
 
 afterEach(() => { document.body.replaceChildren() })
@@ -50,5 +50,19 @@ describe('annotation anchors', () => {
     expect(rangeToOffsets(block, range)).toEqual({ start: 1, end: 4, quote: '乙丙丁' })
     expect(offsetsToRange(block, 1, 4)?.toString()).toBe('乙丙丁')
     expect(rangeToOffsets(block, document.createRange())).toBeNull()
+  })
+
+  it('uses the byLine index so unrelated blocks do not evaluate lazy text', () => {
+    const untouched = vi.fn(() => '其他段落')
+    const target = vi.fn(() => '目标段落')
+    const anchors = [
+      { line: 1, getText: untouched, getFingerprint: () => anchorFingerprint(untouched()) },
+      { line: 12, getText: target, getFingerprint: () => anchorFingerprint(target()) },
+      { line: 25, getText: untouched, getFingerprint: () => anchorFingerprint(untouched()) },
+    ]
+    const byLine = new Map(anchors.map(item => [item.line, [item]]))
+    expect(locateAnchor(anchors, 12, '目标段落', byLine)).toBe(anchors[1])
+    expect(target).toHaveBeenCalledOnce()
+    expect(untouched).not.toHaveBeenCalled()
   })
 })

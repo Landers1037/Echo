@@ -11,7 +11,7 @@
 .fullscreen-preview-bar h2{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:600}
 .fullscreen-preview .preview-area{flex:1}
 .note-body{position:relative;display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
-.note-content{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;order:0}
+.note-content{position:relative;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;order:0}
 .note-content.split-preview{flex-direction:row}
 .note-content.split-preview .editor-area,.note-content.split-preview .preview-area{flex:1 1 50%;min-width:0;min-height:0}
 .note-content.split-preview .editor-area{display:flex;flex-direction:column;overflow:hidden}

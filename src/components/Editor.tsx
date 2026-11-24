@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import CodeMirror from '@uiw/react-codemirror'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
@@ -79,7 +79,8 @@ const textSelectionLayer = layer({
   class: 'cm-textSelection',
   markers: textSelectionMarkers,
   update(update) {
-    return update.docChanged || update.selectionSet || update.viewportChanged || update.geometryChanged
+    const hasSelection = update.state.selection.ranges.some(range => !range.empty)
+    return update.docChanged || update.selectionSet || ((update.viewportChanged || update.geometryChanged) && hasSelection)
   },
 })
 
@@ -106,7 +107,7 @@ export type EditorController = {
   resolveAiSession: (action: 'accept' | 'reject') => void
 }
 
-type EditorSnapshot = { state: EditorState; dark: boolean; lineNumbers: boolean; shortcuts: string }
+type EditorSnapshot = { state: EditorState; value: string; dark: boolean; lineNumbers: boolean; shortcuts: string }
 
 export type EditorProps = {
   value: string
@@ -114,6 +115,7 @@ export type EditorProps = {
   retainPaths?: string
   visible?: boolean
   onChange: (value: string) => void
+  onDocChange?: (getDoc: () => string) => void
   fontSize: number
   lineNumbers: boolean
   dark: boolean
@@ -154,19 +156,32 @@ function shortcutExtension(shortcuts: Record<string, string> | undefined, comman
   })))
 }
 
-export function Editor(props: EditorProps) {
+export const Editor = memo(function Editor(props: EditorProps) {
   const view = useRef<EditorView | null>(null)
   const latest = useRef(props)
   latest.current = props
   const editorStates = useRef(new Map<string, EditorSnapshot>())
   const editorScrolls = useRef(new Map<string, number>())
   const activePath = useRef(props.path || '')
+  const initialValue = useRef(props.value)
+  const docCache = useRef<{ doc: EditorState['doc']; text: string } | null>(null)
+  const lastSyncedValue = useRef(props.value)
   const appliedSign = useRef({ dark: props.dark, lineNumbers: props.lineNumbers, shortcuts: JSON.stringify(props.shortcuts) })
   const suppressChange = useRef(false)
-  const onChange = useCallback((value: string) => {
-    if (suppressChange.current) return
-    latest.current.onChange(value)
+  const getDocText = useCallback((target?: EditorView | null) => {
+    const editor = target ?? view.current
+    if (!editor) return ''
+    const doc = editor.state.doc
+    if (docCache.current && docCache.current.doc === doc) return docCache.current.text
+    const text = doc.toString()
+    docCache.current = { doc, text }
+    return text
   }, [])
+  const emitDocText = useCallback((target?: EditorView | null) => {
+    const text = getDocText(target)
+    lastSyncedValue.current = text
+    return text
+  }, [getDocText])
   const shortcutCompartment = useRef(new Compartment()).current
   const readOnlyCompartment = useRef(new Compartment()).current
   const aiActive = useRef(false)
@@ -174,7 +189,7 @@ export function Editor(props: EditorProps) {
   const session = useRef<NoteAiSession | null>(null)
   if (!session.current) {
     session.current = new NoteAiSession({
-      getDoc: () => view.current?.state.doc.toString() ?? '',
+      getDoc: () => getDocText(),
       replace(from, to, insert) {
         view.current?.dispatch({ changes: { from, to, insert }, annotations: aiAnnotation.of(true) })
       },
@@ -194,11 +209,11 @@ export function Editor(props: EditorProps) {
   const controller = useRef<EditorController | null>(null)
   if (!controller.current) {
     controller.current = {
-      getDoc: () => view.current?.state.doc.toString() ?? '',
+      getDoc: () => getDocText(),
       replaceDoc(next) {
         const editor = view.current
         if (!editor || aiActive.current) return
-        const current = editor.state.doc.toString()
+        const current = getDocText(editor)
         if (current === next) return
         editor.dispatch({ changes: { from: 0, to: current.length, insert: next }, scrollIntoView: false })
       },
@@ -232,29 +247,49 @@ export function Editor(props: EditorProps) {
       return
     }
     if (prev) {
-      editorStates.current.set(prev, { state: editor.state, ...appliedSign.current })
+      editorStates.current.set(prev, { state: editor.state, value: getDocText(editor), ...appliedSign.current })
       editorScrolls.current.set(prev, editor.scrollDOM.scrollTop)
     }
     activePath.current = nextPath
+    const nextValue = latest.current.value
     const cached = editorStates.current.get(nextPath)
-    const reusable = cached && cached.dark === nextSign.dark && cached.lineNumbers === nextSign.lineNumbers && cached.shortcuts === nextSign.shortcuts && cached.state.doc.toString() === props.value
+    const reusable = cached && cached.dark === nextSign.dark && cached.lineNumbers === nextSign.lineNumbers && cached.shortcuts === nextSign.shortcuts && cached.value === nextValue
     suppressChange.current = true
     try {
       if (reusable && cached) {
         editor.setState(cached.state)
         editor.scrollDOM.scrollTop = editorScrolls.current.get(nextPath) ?? 0
-      } else if (editor.state.doc.toString() !== props.value) {
+        docCache.current = { doc: editor.state.doc, text: cached.value }
+      } else if (getDocText(editor) !== nextValue) {
         editor.dispatch({
-          changes: { from: 0, to: editor.state.doc.length, insert: props.value },
+          changes: { from: 0, to: editor.state.doc.length, insert: nextValue },
           annotations: Transaction.addToHistory.of(false),
         })
+        docCache.current = { doc: editor.state.doc, text: nextValue }
       }
+      lastSyncedValue.current = nextValue
     } finally {
       suppressChange.current = false
     }
     appliedSign.current = nextSign
     editor.requestMeasure()
-  }, [props.dark, props.lineNumbers, props.path, props.shortcuts, props.value])
+  }, [props.dark, props.lineNumbers, props.path, props.shortcuts, getDocText])
+  useLayoutEffect(() => {
+    const editor = view.current
+    if (!editor || props.value === lastSyncedValue.current) return
+    lastSyncedValue.current = props.value
+    if (getDocText(editor) === props.value) return
+    suppressChange.current = true
+    try {
+      editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: props.value },
+        annotations: Transaction.addToHistory.of(false),
+      })
+      docCache.current = { doc: editor.state.doc, text: props.value }
+    } finally {
+      suppressChange.current = false
+    }
+  }, [props.value, getDocText])
   useEffect(() => {
     if (!props.retainPaths) return
     const keep = new Set(props.retainPaths.split('\n').filter(Boolean))
@@ -460,6 +495,12 @@ export function Editor(props: EditorProps) {
         from: update.changes.mapPos(anchor.from, 1),
         to: update.changes.mapPos(anchor.to, 1),
       })
+      if (suppressChange.current) return
+      if (latest.current.onDocChange) {
+        latest.current.onDocChange(() => emitDocText(update.view))
+      } else {
+        latest.current.onChange(emitDocText(update.view))
+      }
     }),
     shortcutCompartment.of(shortcutExtension(props.shortcuts, commands)),
     readOnlyCompartment.of([]),
@@ -505,7 +546,7 @@ export function Editor(props: EditorProps) {
       '.cm-selectionBackground': { backgroundColor: 'var(--selection) !important' },
       '.cm-ai-edit': { backgroundColor: 'color-mix(in srgb, var(--accent) 32%, transparent)', borderRadius: '2px' },
     }),
-  ], [commands, props.shortcuts, readOnlyCompartment, shortcutCompartment])
+  ], [commands, emitDocText, props.shortcuts, readOnlyCompartment, shortcutCompartment])
   useEffect(() => {
     view.current?.dispatch({ effects: shortcutCompartment.reconfigure(shortcutExtension(props.shortcuts, commands)) })
   }, [commands, props.shortcuts, shortcutCompartment])
@@ -606,6 +647,23 @@ export function Editor(props: EditorProps) {
     action: () => insertText(ECHO_CARD_TEMPLATES[item.id]),
   }))
 
+  const basicSetup = useMemo(() => ({
+    lineNumbers: props.lineNumbers,
+    foldGutter: true,
+    highlightActiveLineGutter: false,
+    highlightActiveLine: true,
+    autocompletion: true,
+    closeBrackets: true,
+    searchKeymap: true,
+    drawSelection: false,
+  }), [props.lineNumbers])
+  const onCreateEditor = useCallback((editor: EditorView) => {
+    view.current = editor
+    docCache.current = { doc: editor.state.doc, text: initialValue.current }
+    lastSyncedValue.current = initialValue.current
+    latest.current.onReady?.(controller.current!)
+  }, [])
+
   return <div className="editor-shell" style={{ '--editor-font-size': `${props.fontSize}px` } as CSSProperties}>
     <div className="editor-toolbar" role="toolbar" aria-label="Markdown 快捷操作">
       {tools.map(({ id, icon: Icon, title, action }) => <button key={id} type="button" className="icon-button" title={title} aria-label={title} disabled={aiLocked} onMouseDown={event => event.preventDefault()} onClick={action}><Icon size={16} strokeWidth={1.7} /></button>)}
@@ -637,8 +695,8 @@ export function Editor(props: EditorProps) {
       <span>{upload.file.name} · {upload.status === 'uploading' ? '正在上传…' : upload.error}</span>
       {upload.status === 'error' && <><button type="button" onClick={() => void performUpload(upload)}><RefreshCw size={13} /> 重试</button><button type="button" aria-label="取消上传" onClick={() => { anchors.current.delete(upload.id); setUploads(items => items.filter(item => item.id !== upload.id)) }}><X size={13} /></button></>}
     </div>)}</div>}
-    <CodeMirror value={props.value} theme={props.dark ? 'dark' : 'light'} extensions={extensions} basicSetup={{ lineNumbers: props.lineNumbers, foldGutter: true, highlightActiveLineGutter: false, highlightActiveLine: true, autocompletion: true, closeBrackets: true, searchKeymap: true, drawSelection: false }} onCreateEditor={editor => { view.current = editor; latest.current.onReady?.(controller.current!) }} onChange={onChange} className="codemirror-editor" aria-label="Markdown 源码编辑器" />
+    <CodeMirror value={initialValue.current} theme={props.dark ? 'dark' : 'light'} extensions={extensions} basicSetup={basicSetup} onCreateEditor={onCreateEditor} className="codemirror-editor" aria-label="Markdown 源码编辑器" />
     {contextMenu && <EditorContextMenu left={contextMenu.left} top={contextMenu.top} items={contextMenuItems} onClose={() => setContextMenu(null)} />}
     {cardMenu && <EditorContextMenu left={cardMenu.left} top={cardMenu.top} items={cardMenuItems} onClose={() => setCardMenu(null)} />}
   </div>
-}
+})

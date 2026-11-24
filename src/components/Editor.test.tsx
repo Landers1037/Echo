@@ -207,3 +207,36 @@ describe('editor card toolbar', () => {
     expect(String(onChange.mock.calls.at(-1)?.[0])).toContain('## 标签一')
   })
 })
+
+describe('editor performance optimizations', () => {
+  it('notifies onDocChange lazily without converting the full doc to string on every keystroke', () => {
+    const onChange = vi.fn()
+    const onDocChange = vi.fn()
+    render(<Editor {...props} path="a.md" value="初始" onChange={onChange} onDocChange={onDocChange} />)
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor')!)
+    if (!editor) throw new Error('编辑器尚未挂载')
+    const toStringSpy = vi.spyOn(editor.state.doc, 'toString')
+    editor.dispatch({ changes: { from: 2, insert: '甲' } })
+    editor.dispatch({ changes: { from: 3, insert: '乙' } })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onDocChange).toHaveBeenCalledTimes(2)
+    expect(toStringSpy).not.toHaveBeenCalled()
+    const getDoc = onDocChange.mock.calls.at(-1)![0] as () => string
+    expect(getDoc()).toBe('初始甲乙')
+    expect(getDoc()).toBe('初始甲乙')
+  })
+
+  it('reuses cached EditorState on tab switch and applies external value changes on the same path', () => {
+    const { rerender } = render(<Editor {...props} path="a.md" value="甲" />)
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor')!)
+    if (!editor) throw new Error('编辑器尚未挂载')
+    editor.dispatch({ selection: { anchor: 1 } })
+    rerender(<Editor {...props} path="b.md" value="乙" />)
+    expect(editor.state.doc.toString()).toBe('乙')
+    rerender(<Editor {...props} path="a.md" value="甲" />)
+    expect(editor.state.doc.toString()).toBe('甲')
+    expect(editor.state.selection.main.head).toBe(1)
+    rerender(<Editor {...props} path="a.md" value="甲-外部更新" />)
+    expect(editor.state.doc.toString()).toBe('甲-外部更新')
+  })
+})
