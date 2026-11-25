@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { displayedNoteTitle } from './noteTitle'
 import { exportNotes } from './export'
-import type { Note, Settings, TreeEntry } from './types'
+import type { Annotation, Note, Settings, TreeEntry } from './types'
 import { keyFromEvent } from './shortcuts'
 import { DEFAULT_COMMAND_BLACKLIST } from './commandRules'
 import { readShareTarget } from './shareLink'
@@ -18,7 +18,7 @@ vi.mock('./components/Editor', () => ({
     onChange(event.target.value)
   }} />,
 }))
-vi.mock('./components/MarkdownView', () => ({ MarkdownView: ({ content, fontSize, strictLineBreaks, autoParseLinks }: { content: string; fontSize?: number; strictLineBreaks?: boolean; autoParseLinks?: boolean }) => <article data-testid="preview" data-strict-breaks={strictLineBreaks ? 'true' : 'false'} data-auto-links={autoParseLinks ? 'true' : 'false'} style={{ fontSize }}>{content}</article> }))
+vi.mock('./components/MarkdownView', () => ({ MarkdownView: ({ content, fontSize, strictLineBreaks, autoParseLinks, annotations }: { content: string; fontSize?: number; strictLineBreaks?: boolean; autoParseLinks?: boolean; annotations?: React.ReactNode }) => <article data-testid="preview" data-strict-breaks={strictLineBreaks ? 'true' : 'false'} data-auto-links={autoParseLinks ? 'true' : 'false'} style={{ fontSize }}>{content.split('\n').map((line, index) => <p key={index} data-source-line={index + 1}>{line}</p>)}{annotations}</article> }))
 vi.mock('./components/TasksView', () => ({ TasksView: () => <div data-testid="tasks-view" /> }))
 vi.mock('./components/PlansView', () => ({ PlansView: () => <div data-testid="plans-view" />, planScheduleLabel: () => '' }))
 vi.mock('./export', () => ({ exportNotes: vi.fn(async () => {}) }))
@@ -97,7 +97,7 @@ function noteTree(notes: Note[], folders: string[], drawings: string[] = [], doc
   return root
 }
 
-function createServer(extraNotes: Note[] = [], initialFolders: string[] = [], initialSettings: Partial<Settings> = {}, initialDrawings: string[] = [], initialDocuments: string[] = []) {
+function createServer(extraNotes: Note[] = [], initialFolders: string[] = [], initialSettings: Partial<Settings> = {}, initialDrawings: string[] = [], initialDocuments: string[] = [], initialAnnotations: Record<string, { visible: boolean; items: Annotation[] }> = {}) {
   let note: Note = { path: '测试.md', title: '测试笔记', metadata: { tags: [], group: '' }, revision: 'v1', modified: '2026-10-22T12:00:00Z', content: '# 初始笔记\n' }
   const createdNotes: Note[] = []
   const folders = [...initialFolders]
@@ -132,8 +132,15 @@ function createServer(extraNotes: Note[] = [], initialFolders: string[] = [], in
     calls.push({ method, path: url.pathname, body })
     if (url.pathname === '/api/storage/open' && method === 'POST') return response({ ok: true })
     if (url.pathname === '/api/agent/config') return response({ enabled: false, baseURL: 'https://api.openai.com/v1', hasKey: false, apiKeyHint: '', model: 'gpt-4o-mini', contextTokens: 32000, maxOutputTokens: 4096, temperature: 0.7, systemPrompt: '', timeoutSeconds: 90 })
-    if (url.pathname === '/api/annotations' && method === 'GET') return response({ visible: url.searchParams.get('visible') === '1', items: [] })
-    if (url.pathname === '/api/annotations/visibility' && method === 'PUT') return response({ visible: Boolean((body as { visible?: boolean } | undefined)?.visible) })
+    if (url.pathname === '/api/annotations' && method === 'GET') {
+      const path = url.searchParams.get('path') || ''
+      return response(initialAnnotations[path] ?? { visible: url.searchParams.get('visible') === '1', items: [] })
+    }
+    if (url.pathname === '/api/annotations/visibility' && method === 'PUT') {
+      const request = body as { path?: string; visible?: boolean } | undefined
+      if (request?.path && initialAnnotations[request.path]) initialAnnotations[request.path].visible = Boolean(request.visible)
+      return response({ visible: Boolean(request?.visible) })
+    }
     if (url.pathname === '/api/annotations' && method === 'POST') return response({ id: 'ann-1', ...(body as object), createdAt: '2026-10-30T00:00:00Z', updatedAt: '2026-10-30T00:00:00Z' }, 201)
     if (url.pathname === '/api/annotations' && method === 'PUT') return response(body)
     if (url.pathname === '/api/annotations' && method === 'DELETE') return response({ ok: true })
@@ -601,6 +608,94 @@ describe('App note navigation', () => {
     expect(server.calls.some(call => call.path === '/api/annotations/visibility' && (call.body as { visible?: boolean }).visible === true)).toBe(true)
     fireEvent.click(within(menu).getByRole('button', { name: '隐藏标注' }))
     expect(await within(menu).findByRole('button', { name: '显示标注' })).toBeInTheDocument()
+  })
+
+  it('lists annotations from the overview button beside browse, jumps to resolved entries, disables stale entries, and shows empty state', async () => {
+    const emptyServer = createServer()
+    await openApp(emptyServer)
+    fireEvent.click(screen.getByRole('tab', { name: '预览' }))
+    fireEvent.click(screen.getByRole('button', { name: '标注' }))
+    const toolbar = await screen.findByRole('toolbar', { name: '标注工具' })
+    const overviewBtn = within(toolbar).getByRole('button', { name: '总览' })
+    expect(overviewBtn.nextElementSibling).toBe(within(toolbar).getByRole('button', { name: '浏览' }))
+    fireEvent.click(overviewBtn)
+    const emptyOverview = await screen.findByRole('region', { name: '标注总览' })
+    expect(within(emptyOverview).getByText('暂无标注')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: '标注总览' })).not.toBeInTheDocument()
+
+    cleanup()
+
+    const annotatedNote: Note = {
+      path: '带标注.md',
+      title: '带标注笔记',
+      content: '第一段包含重要引文。\n第二段用来测试画笔。',
+      metadata: { tags: [], group: '' },
+      revision: 'ann-v1',
+      modified: '2026-10-22T12:00:00Z',
+    }
+    const items: Annotation[] = [
+      {
+        id: 'ann-stale',
+        notePath: '带标注.md',
+        kind: 'highlight',
+        anchorLine: 3,
+        anchorText: '已经不存在的段落',
+        color: '#e38b8b',
+        data: { start: 0, end: 4, quote: '失效引文' },
+        comment: '',
+        createdAt: '2026-10-30T00:00:02Z',
+        updatedAt: '2026-10-30T00:00:02Z',
+      },
+      {
+        id: 'ann-highlight',
+        notePath: '带标注.md',
+        kind: 'highlight',
+        anchorLine: 1,
+        anchorText: '第一段包含重要引文。',
+        color: '#e3b341',
+        data: { start: 5, end: 9, quote: '重要引文' },
+        comment: '记得核对',
+        createdAt: '2026-10-30T00:00:01Z',
+        updatedAt: '2026-10-30T00:00:01Z',
+      },
+    ]
+    const server = createServer([annotatedNote], [], {}, [], [], {
+      '带标注.md': { visible: true, items },
+    })
+    await openApp(server)
+    fireEvent.click(screen.getByRole('button', { name: '带标注笔记' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '笔记源码' })).toHaveValue(annotatedNote.content))
+    fireEvent.click(screen.getByRole('tab', { name: '预览' }))
+    fireEvent.click(screen.getByRole('button', { name: '标注' }))
+
+    const activeToolbar = await screen.findByRole('toolbar', { name: '标注工具' })
+    const overviewToggle = within(activeToolbar).getByRole('button', { name: '总览' })
+    expect(overviewToggle.nextElementSibling).toBe(within(activeToolbar).getByRole('button', { name: '浏览' }))
+    fireEvent.click(overviewToggle)
+
+    const overview = await screen.findByRole('region', { name: '标注总览' })
+    const highlightItem = within(overview).getByRole('button', { name: /重要引文/ })
+    expect(within(highlightItem).getByText('记得核对')).toBeInTheDocument()
+    const staleItem = within(overview).getByRole('button', { name: /失效引文/ })
+    expect(staleItem).toBeDisabled()
+    expect(within(staleItem).getByText('已失效')).toBeInTheDocument()
+
+    const scroll = vi.fn()
+    const previousScroll = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scroll
+    try {
+      await waitFor(() => {
+        fireEvent.click(highlightItem)
+        expect(scroll).toHaveBeenCalled()
+      })
+      expect(highlightItem).toHaveAttribute('aria-current', 'location')
+      expect(screen.getByRole('region', { name: '标注总览' })).toBeInTheDocument()
+      const preview = screen.getByTestId('preview')
+      expect(scroll.mock.instances[0]).toBe(preview.querySelector('[data-source-line="1"]'))
+    } finally {
+      Element.prototype.scrollIntoView = previousScroll
+    }
   })
 
   it('shows an empty state and switches to the headings of the newly opened note', async () => {

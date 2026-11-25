@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent, Ref } from 'react'
 import type { Annotation, AnnotationHighlight, AnnotationStroke } from '../../types'
 import { anchorFingerprint, blockText, fromAnchorPoint, highlightStyleName, locateAnchor, offsetsToRange, rangeToOffsets, resolveHighlight, strokeWidthRatio, toAnchorPoint } from './anchor'
 import type { AnnotationDraft, AnnotationToolName } from './useAnnotations'
 import './Annotations.css'
+
+export type AnnotationLayerHandle = {
+  scrollTo: (id: string) => void
+}
 
 type Draft = { block: HTMLElement; anchorLine: number; anchorText: string; points: [number, number][] }
 type SelectionDraft = { anchorLine: number; anchorText: string; start: number; end: number; quote: string; top: number; left: number; writing: boolean; comment: string }
@@ -18,11 +22,13 @@ type ResolvedEntry =
 
 const highlightSupported = typeof Highlight !== 'undefined' && typeof CSS !== 'undefined' && Boolean(CSS.highlights)
 
-export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, onUpdate, onDelete, onStaleChange }: {
+export function AnnotationLayer({ ref, items, tool, color, strokePixels, animations = true, onCreate, onUpdate, onDelete, onStaleChange }: {
+  ref?: Ref<AnnotationLayerHandle>
   items: Annotation[]
   tool: AnnotationToolName | null
   color: string
   strokePixels: number
+  animations?: boolean
   onCreate: (draft: AnnotationDraft) => Promise<Annotation>
   onUpdate: (id: string, comment: string) => Promise<void>
   onDelete: (id: string) => Promise<void>
@@ -35,6 +41,9 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
   const resolvedRef = useRef<ResolvedEntry[]>([])
   const staleLinesRef = useRef(new Set<number>())
   const reported = useRef('')
+  const flashRef = useRef<{ element: HTMLElement; timer: number } | null>(null)
+  const animationsRef = useRef(animations)
+  animationsRef.current = animations
   const [strokes, setStrokes] = useState<StrokeView[]>([])
   const [highlights, setHighlights] = useState<HighlightView[]>([])
   const strokesRef = useRef<StrokeView[]>([])
@@ -84,13 +93,13 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
           continue
         }
         const rects = highlightSupported ? [] : clientRects(entry.range, layerRect)
-        const end = entry.range.getBoundingClientRect()
+        const end = typeof entry.range.getBoundingClientRect === 'function' ? entry.range.getBoundingClientRect() : null
         nextHighlights.push({
           id: entry.id,
           color: entry.color,
           comment: entry.comment,
           rects,
-          bubble: end.width || end.height ? { x: end.right - layerRect.left, y: end.top - layerRect.top } : null,
+          bubble: end && (end.width || end.height) ? { x: end.right - layerRect.left, y: end.top - layerRect.top } : null,
         })
         nextHits.push({ id: entry.id, range: entry.range })
       }
@@ -178,8 +187,8 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
       }, 100)
     }
     scheduleImmediateResolve()
-    const resize = new ResizeObserver(() => scheduleObserver(false))
-    resize.observe(root)
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleObserver(false)) : null
+    resize?.observe(root)
     const mutations = new MutationObserver(records => {
       if (records.every(record => layer.contains(record.target))) return
       let needsResolve = false
@@ -202,17 +211,77 @@ export function AnnotationLayer({ items, tool, color, strokePixels, onCreate, on
     return () => {
       if (observerTimer) window.clearTimeout(observerTimer)
       if (frame) cancelAnimationFrame(frame)
-      resize.disconnect()
+      resize?.disconnect()
       mutations.disconnect()
     }
   }, [items, onStaleChange])
 
-  useEffect(() => () => { clearPaintedHighlights(painted.current) }, [])
+  useEffect(() => () => {
+    clearPaintedHighlights(painted.current)
+    if (flashRef.current) {
+      window.clearTimeout(flashRef.current.timer)
+      flashRef.current.element.classList.remove('annotation-locate-flash')
+      flashRef.current = null
+    }
+  }, [])
+
+  useImperativeHandle(ref, () => ({
+    scrollTo(id: string) {
+      const entry = resolvedRef.current.find(item => item.id === id)
+      if (!entry) return
+      const layer = layerRef.current
+      const root = layer?.parentElement
+      const container = layer?.closest<HTMLElement>('.preview-area')
+      const prefersReduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+      const animate = animationsRef.current && !prefersReduced
+      const behavior: ScrollBehavior = animate ? 'smooth' : 'auto'
+
+      let targetClientY: number | null = null
+      if (entry.kind === 'highlight') {
+        const firstRect = typeof entry.range.getClientRects === 'function' ? entry.range.getClientRects()[0] : undefined
+        const rect = firstRect ?? (typeof entry.range.getBoundingClientRect === 'function' ? entry.range.getBoundingClientRect() : null)
+        if (rect && (rect.width > 0 || rect.height > 0)) targetClientY = rect.top
+      } else {
+        const rootRect = root?.getBoundingClientRect()
+        const blockRect = entry.element.getBoundingClientRect()
+        const first = entry.points[0]
+        if (first && rootRect && (rootRect.width > 0 || rootRect.height > 0) && (blockRect.width > 0 || blockRect.height > 0)) {
+          targetClientY = fromAnchorPoint(rootRect, blockRect.top, first).y
+        }
+      }
+
+      const containerRect = container?.getBoundingClientRect()
+      if (targetClientY !== null && container && containerRect && (containerRect.width > 0 || containerRect.height > 0) && typeof container.scrollTo === 'function') {
+        const toolbarRect = container.querySelector<HTMLElement>('.annotation-toolbar')?.getBoundingClientRect()
+        const toolbarOffset = toolbarRect && (toolbarRect.height > 0 || toolbarRect.width > 0) ? toolbarRect.height + 24 : 24
+        const top = Math.max(0, container.scrollTop + (targetClientY - containerRect.top) - toolbarOffset)
+        container.scrollTo({ top, behavior })
+      } else {
+        entry.element.scrollIntoView?.({ block: 'center', behavior })
+      }
+
+      if (flashRef.current) {
+        window.clearTimeout(flashRef.current.timer)
+        flashRef.current.element.classList.remove('annotation-locate-flash')
+        flashRef.current = null
+      }
+      if (animate) {
+        void entry.element.offsetWidth
+        entry.element.classList.add('annotation-locate-flash')
+        const timer = window.setTimeout(() => {
+          entry.element.classList.remove('annotation-locate-flash')
+          if (flashRef.current?.timer === timer) flashRef.current = null
+        }, 1400)
+        flashRef.current = { element: entry.element, timer }
+      }
+    },
+  }), [])
 
   useEffect(() => { if (tool !== 'highlight') setSelection(null) }, [tool])
   useEffect(() => {
     if (tool !== 'highlight') return
-    const onUp = () => {
+    const onUp = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.annotation-toolbar-anchor')) return
       const layer = layerRef.current
       const root = layer?.parentElement
       if (!layer || !root) return
@@ -409,6 +478,7 @@ function toLayerPoints(root: DOMRect, layer: DOMRect, block: HTMLElement, points
 }
 
 function clientRects(range: Range, layer: DOMRect) {
+  if (typeof range.getClientRects !== 'function') return []
   return [...range.getClientRects()].map(rect => ({ x: rect.left - layer.left, y: rect.top - layer.top, width: rect.width, height: rect.height }))
 }
 
