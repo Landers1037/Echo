@@ -1937,3 +1937,31 @@ describe('App debounced editor sync', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: '笔记源码' })).toHaveValue('# 切 Tab 前未防抖的内容\n'))
   })
 })
+
+describe('App settings refresh optimization', () => {
+  it('skips full library refresh for UI-only settings and suppresses echoed SSE changed events', async () => {
+    let source: { onmessage: ((event: MessageEvent) => void) | null } | undefined
+    vi.stubGlobal('EventSource', class {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      addEventListener() {}
+      close() {}
+      constructor() { source = this }
+    })
+    const server = createServer()
+    await openApp(server)
+    const beforeNotes = server.calls.filter(call => call.method === 'GET' && call.path === '/api/notes').length
+    const beforeTree = server.calls.filter(call => call.method === 'GET' && call.path === '/api/tree').length
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '暗黑' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+
+    // Simulate an echoed SSE changed event arriving right after saving settings.
+    source?.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'changed' }) }))
+    await new Promise(resolve => setTimeout(resolve, 320))
+
+    expect(server.calls.filter(call => call.method === 'GET' && call.path === '/api/notes')).toHaveLength(beforeNotes)
+    expect(server.calls.filter(call => call.method === 'GET' && call.path === '/api/tree')).toHaveLength(beforeTree)
+  })
+})

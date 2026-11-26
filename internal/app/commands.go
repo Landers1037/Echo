@@ -977,11 +977,11 @@ func (h *handler) commandRoutes(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		store := h.ws.current()
-		store.mu.Lock()
+		store.mu.RLock()
 		root := store.root
 		blacklist := append([]string{}, store.state.Settings.CommandBlacklist...)
 		whitelist := append([]string{}, store.state.Settings.CommandWhitelist...)
-		store.mu.Unlock()
+		store.mu.RUnlock()
 		jsonResponse(w, http.StatusOK, runUserCommand(r.Context(), root, blacklist, whitelist, request.Command))
 		return nil
 	default:

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1177,4 +1178,74 @@ func mustTree(t *testing.T, s *Store) []TreeEntry {
 		t.Fatal(err)
 	}
 	return tree
+}
+
+func TestSettingsBroadcastAndConcurrentReads(t *testing.T) {
+	s := testStore(t)
+	create(t, s, "工作/计划.md", "---\necho:\n  tags: [重要]\n  group: 工作\n---\n# 计划\n- [ ] 完成优化\n")
+	ws := attachStore(s)
+	ch := make(chan []byte, 8)
+	ws.addClient(ch)
+	defer ws.removeClient(ch)
+	h := NewHandler(ws, false)
+
+	// UI-only settings update should not emit a library "changed" event.
+	uiSettings := s.state.Settings
+	uiSettings.Theme = "dark"
+	uiSettings.EditorFontSize = 18
+	rr := request(t, h, "PUT", "/api/settings", uiSettings)
+	if rr.Code != 200 {
+		t.Fatalf("PUT settings: %d %s", rr.Code, rr.Body.String())
+	}
+	select {
+	case msg := <-ch:
+		t.Fatalf("expected no changed event for UI-only settings, got %s", msg)
+	default:
+	}
+
+	// Changing scanExcludes should emit a library "changed" event.
+	uiSettings.ScanExcludes = []string{"node_modules"}
+	rr = request(t, h, "PUT", "/api/settings", uiSettings)
+	if rr.Code != 200 {
+		t.Fatalf("PUT settings with excludes: %d %s", rr.Code, rr.Body.String())
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("expected changed event for scanExcludes update")
+	}
+
+	// Concurrent read endpoints must succeed cleanly without races.
+	endpoints := []string{
+		"/api/notes",
+		"/api/notes?path=" + url.QueryEscape("工作/计划.md"),
+		"/api/tree",
+		"/api/groups",
+		"/api/tags",
+		"/api/tasks",
+		"/api/reminders",
+		"/api/plans",
+		"/api/custom-tasks",
+		"/api/settings",
+	}
+	var wg sync.WaitGroup
+	errs := make(chan string, len(endpoints)*3)
+	for round := 0; round < 3; round++ {
+		for _, ep := range endpoints {
+			ep := ep
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res := request(t, h, "GET", ep, nil)
+				if res.Code != 200 {
+					errs <- ep + ":" + res.Body.String()
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatalf("concurrent GET failed: %s", msg)
+	}
 }

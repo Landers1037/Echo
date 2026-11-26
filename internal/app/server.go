@@ -198,11 +198,175 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := h.ws.current()
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if err := h.serveRead(s, w, r); err != nil {
+			fail(w, err)
+		}
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := h.api(s, w, r); err != nil {
 		fail(w, err)
 	}
+}
+func filterNotes(notes []Note, query url.Values) []Note {
+	filtered := []Note{}
+	q := strings.ToLower(query.Get("q"))
+	group, groupFilter := query["group"]
+	tags := []string{}
+	for _, tag := range query["tags"] {
+		tags = append(tags, strings.Split(tag, ",")...)
+	}
+	for _, note := range notes {
+		if q != "" && !strings.Contains(strings.ToLower(note.Path+"\n"+note.Content), q) {
+			continue
+		}
+		if groupFilter && len(group) > 0 && note.Metadata.Group != group[0] {
+			continue
+		}
+		match := true
+		for _, tag := range tags {
+			if tag == "" {
+				continue
+			}
+			found := false
+			for _, actual := range note.Metadata.Tags {
+				if actual == tag {
+					found = true
+					break
+				}
+			}
+			if !found {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		note.Content = ""
+		filtered = append(filtered, note)
+	}
+	return filtered
+}
+func (s *Store) unacknowledgedReminders() []Reminder {
+	reminders := []Reminder{}
+	for _, reminder := range s.state.Reminders {
+		if !reminder.Acknowledged {
+			reminders = append(reminders, reminder)
+		}
+	}
+	return reminders
+}
+func (h *handler) serveRead(s *Store, w http.ResponseWriter, r *http.Request) error {
+	var pendingCreated map[string]string
+	var payload any
+	var hasPayload bool
+	var freshNotePath string
+	var needReminders bool
+
+	err := func() error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		query := r.URL.Query()
+		switch r.URL.Path {
+		case "/api/tree":
+			snap, created, err := s.scanLibraryCoalesced(true)
+			if err != nil {
+				return err
+			}
+			pendingCreated = created
+			payload = snap.tree
+			hasPayload = true
+			return nil
+		case "/api/notes", "/api/search":
+			if name := query.Get("path"); name != "" {
+				note, fresh, err := s.readNoteRO(name)
+				if err != nil {
+					return err
+				}
+				if fresh {
+					freshNotePath = name
+					return nil
+				}
+				payload = note
+				hasPayload = true
+				return nil
+			}
+			snap, created, err := s.scanLibraryCoalesced(true)
+			if err != nil {
+				return err
+			}
+			pendingCreated = created
+			payload = filterNotes(snap.notes, query)
+			hasPayload = true
+			return nil
+		case "/api/groups", "/api/tags":
+			snap, created, err := s.scanLibraryCoalesced(true)
+			if err != nil {
+				return err
+			}
+			pendingCreated = created
+			if r.URL.Path == "/api/groups" {
+				payload = snap.groups
+			} else {
+				payload = snap.tags
+			}
+			hasPayload = true
+			return nil
+		case "/api/tasks":
+			snap, created, err := s.scanLibraryCoalesced(true)
+			if err != nil {
+				return err
+			}
+			pendingCreated = created
+			payload = snap.tasks
+			hasPayload = true
+			return nil
+		case "/api/reminders":
+			if s.hasDueReminders(time.Now()) {
+				needReminders = true
+				return nil
+			}
+			payload = s.unacknowledgedReminders()
+			hasPayload = true
+			return nil
+		default:
+			return h.api(s, w, r)
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	if len(pendingCreated) > 0 {
+		if err := s.commitCreated(pendingCreated); err != nil {
+			return err
+		}
+	}
+	if hasPayload {
+		jsonResponse(w, 200, payload)
+		return nil
+	}
+	if freshNotePath != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		note, err := s.readNote(freshNotePath)
+		if err != nil {
+			return err
+		}
+		jsonResponse(w, 200, note)
+		return nil
+	}
+	if needReminders {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.checkReminders(time.Now())
+		jsonResponse(w, 200, s.unacknowledgedReminders())
+		return nil
+	}
+	return nil
 }
 func (h *handler) api(s *Store, w http.ResponseWriter, r *http.Request) error {
 	if r.Method != "GET" && r.Method != "HEAD" {
@@ -243,43 +407,7 @@ func (h *handler) api(s *Store, w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			filtered := []Note{}
-			q := strings.ToLower(query.Get("q"))
-			group, groupFilter := query["group"]
-			tags := []string{}
-			for _, tag := range query["tags"] {
-				tags = append(tags, strings.Split(tag, ",")...)
-			}
-			for _, note := range notes {
-				if q != "" && !strings.Contains(strings.ToLower(note.Path+"\n"+note.Content), q) {
-					continue
-				}
-				if groupFilter && len(group) > 0 && note.Metadata.Group != group[0] {
-					continue
-				}
-				match := true
-				for _, tag := range tags {
-					if tag == "" {
-						continue
-					}
-					found := false
-					for _, actual := range note.Metadata.Tags {
-						if actual == tag {
-							found = true
-							break
-						}
-					}
-					if !found {
-						match = false
-						break
-					}
-				}
-				if !match {
-					continue
-				}
-				note.Content = ""
-				filtered = append(filtered, note)
-			}
+			filtered := filterNotes(notes, query)
 			jsonResponse(w, 200, filtered)
 			return nil
 		case "POST":
@@ -556,10 +684,13 @@ func (h *handler) api(s *Store, w http.ResponseWriter, r *http.Request) error {
 			if settings.CommandWhitelist == nil {
 				settings.CommandWhitelist = previousWhitelist
 			}
-			if err := s.updateSettings(settings); err != nil {
+			libraryChanged, err := s.updateSettingsEx(settings)
+			if err != nil {
 				return err
 			}
-			s.changed()
+			if libraryChanged {
+				s.changed()
+			}
 			jsonResponse(w, 200, s.state.Settings)
 			return nil
 		}
@@ -861,13 +992,7 @@ func (h *handler) api(s *Store, w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 		s.checkReminders(time.Now())
-		reminders := []Reminder{}
-		for _, reminder := range s.state.Reminders {
-			if !reminder.Acknowledged {
-				reminders = append(reminders, reminder)
-			}
-		}
-		jsonResponse(w, 200, reminders)
+		jsonResponse(w, 200, s.unacknowledgedReminders())
 		return nil
 	case "/api/reminders/ack":
 		if method != "POST" {

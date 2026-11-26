@@ -139,15 +139,11 @@ func parseTasks(note Note) []Task {
 	return tasks
 }
 func (s *Store) allTasks() ([]Task, error) {
-	notes, err := s.listNotes()
+	snap, _, err := s.scanLibrary(false)
 	if err != nil {
 		return nil, err
 	}
-	tasks := []Task{}
-	for _, note := range notes {
-		tasks = append(tasks, parseTasks(note)...)
-	}
-	return tasks, nil
+	return snap.tasks, nil
 }
 
 func parseTaskTime(value, timezone string) (time.Time, error) {
@@ -298,6 +294,29 @@ func (s *Store) updateTask(update TaskUpdate) (Note, error) {
 		return Note{}, err
 	}
 	return result, nil
+}
+func (s *Store) hasDueReminders(now time.Time) bool {
+	if _, err := os.Stat(s.journalPath()); err == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, reminder := range s.state.Reminders {
+		seen[reminder.ID] = true
+	}
+	for _, plan := range s.state.Plans {
+		if !plan.Enabled {
+			continue
+		}
+		occurrence, ok := latestOccurrence(plan, now)
+		if !ok {
+			continue
+		}
+		id := revision([]byte(plan.ID + ":" + occurrence.UTC().Format(time.RFC3339)))[:24]
+		if !seen[id] {
+			return true
+		}
+	}
+	return false
 }
 func (s *Store) checkReminders(now time.Time) {
 	if _, err := os.Stat(s.journalPath()); err == nil {

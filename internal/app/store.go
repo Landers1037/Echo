@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -84,29 +85,50 @@ type diskState struct {
 	CustomTasks []CustomTask      `json:"customTasks,omitempty"`
 	NoteCreated map[string]string `json:"noteCreated,omitempty"`
 }
+type librarySnapshot struct {
+	notes       []Note
+	tree        []TreeEntry
+	groups      []string
+	tags        []string
+	tasks       []Task
+	fingerprint string
+}
+type scanCall struct {
+	done         chan struct{}
+	snap         librarySnapshot
+	freshCreated map[string]string
+	err          error
+}
 type Store struct {
-	mu                sync.Mutex
-	root              string
-	state             diskState
-	broadcast         func(any)
-	fingerprint       string
-	agentMu           sync.Mutex
-	agent             *Agent
-	agentClosed       bool
-	annotationsMu     sync.Mutex
-	annotations       *Annotations
-	annotationsClosed bool
-	versionsMu        sync.Mutex
-	versions          *NoteVersions
-	versionsClosed    bool
-	linkMu            sync.Mutex
-	linkFlight        map[string]*linkCall
-	noteCache         map[string]cachedNote
+	mu                     sync.RWMutex
+	cacheMu                sync.Mutex
+	scanMu                 sync.Mutex
+	root                   string
+	state                  diskState
+	broadcast              func(any)
+	fingerprint            string
+	lastStatSig            string
+	compiledExcludes       []excludePattern
+	compiledExcludesSource []string
+	scanFlight             *scanCall
+	agentMu                sync.Mutex
+	agent                  *Agent
+	agentClosed            bool
+	annotationsMu          sync.Mutex
+	annotations            *Annotations
+	annotationsClosed      bool
+	versionsMu             sync.Mutex
+	versions               *NoteVersions
+	versionsClosed         bool
+	linkMu                 sync.Mutex
+	linkFlight             map[string]*linkCall
+	noteCache              map[string]cachedNote
 }
 type cachedNote struct {
 	size    int64
 	modNano int64
 	note    Note
+	tasks   []Task
 }
 type Drawing struct {
 	Path     string `json:"path"`
@@ -277,6 +299,7 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 			}
 		}
 	}
+	s.refreshCompiledExcludes()
 	if first {
 		notes, e := s.listNotes()
 		if e != nil {
@@ -292,6 +315,9 @@ func OpenWithOptions(root string, opts OpenOptions) (*Store, error) {
 		}
 	}
 	s.fingerprint = s.makeFingerprint()
+	if sig, err := computeStatSig(s.root, s.state.Settings.AssetsDir, s.excludePatterns()); err == nil {
+		s.lastStatSig = sig
+	}
 	return s, nil
 }
 func (s *Store) Root() string { return s.root }
@@ -487,6 +513,71 @@ func (s *Store) persist() error {
 	}
 	return atomicWrite(filepath.Join(s.root, ".echo", "state.json"), data, 0600)
 }
+func (s *Store) loadNoteWithInfo(name, file string, info os.FileInfo, readOnly bool) (Note, []Task, string, error) {
+	key := filepath.ToSlash(name)
+	s.cacheMu.Lock()
+	if s.noteCache != nil {
+		if hit, ok := s.noteCache[key]; ok && hit.size == info.Size() && hit.modNano == info.ModTime().UnixNano() {
+			note := cloneNote(hit.note)
+			tasks := append([]Task{}, hit.tasks...)
+			s.cacheMu.Unlock()
+			return note, tasks, "", nil
+		}
+	}
+	s.cacheMu.Unlock()
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return Note{}, nil, "", err
+	}
+	content := string(data)
+	meta, metaErr := readMetadata(content)
+	title := strings.TrimSuffix(path.Base(key), path.Ext(key))
+	_, body, _, _ := frontmatter(content)
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "# ") {
+			title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+			break
+		}
+	}
+	note := Note{Path: key, Title: title, Metadata: meta, Revision: revision(data), Modified: info.ModTime().UTC().Format(time.RFC3339Nano), Content: content}
+	if metaErr != nil {
+		note.MetadataError = metaErr.Error()
+	}
+	freshCreated := ""
+	created := ""
+	if s.state.NoteCreated != nil {
+		created = s.state.NoteCreated[note.Path]
+	}
+	if created == "" {
+		created = createdTimestamp(info, time.Time{})
+		freshCreated = created
+		if !readOnly {
+			if s.state.NoteCreated == nil {
+				s.state.NoteCreated = map[string]string{}
+			}
+			s.state.NoteCreated[note.Path] = created
+		}
+	}
+	note.Created = created
+	note.Words = wordCount(note.Content)
+	note.Metadata.Tags = append([]string{}, note.Metadata.Tags...)
+	tasks := parseTasks(note)
+
+	s.cacheMu.Lock()
+	if s.noteCache == nil {
+		s.noteCache = map[string]cachedNote{}
+	}
+	s.noteCache[note.Path] = cachedNote{
+		size:    info.Size(),
+		modNano: info.ModTime().UnixNano(),
+		note:    cloneNote(note),
+		tasks:   append([]Task{}, tasks...),
+	}
+	s.cacheMu.Unlock()
+	return note, tasks, freshCreated, nil
+}
+
 func (s *Store) loadNote(name string) (Note, bool, error) {
 	var err error
 	name, err = cleanRelative(name)
@@ -501,48 +592,37 @@ func (s *Store) loadNote(name string) (Note, bool, error) {
 	if err != nil {
 		return Note{}, false, err
 	}
-	if s.noteCache != nil {
-		if hit, ok := s.noteCache[name]; ok && hit.size == info.Size() && hit.modNano == info.ModTime().UnixNano() {
-			return cloneNote(hit.note), false, nil
-		}
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return Note{}, false, err
-	}
-	meta, metaErr := readMetadata(string(data))
-	title := strings.TrimSuffix(path.Base(strings.ReplaceAll(name, "\\", "/")), path.Ext(name))
-	_, body, _, _ := frontmatter(string(data))
-	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(line, "# ") {
-			title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
-			break
-		}
-	}
-	note := Note{Path: filepath.ToSlash(name), Title: title, Metadata: meta, Revision: revision(data), Modified: info.ModTime().UTC().Format(time.RFC3339Nano), Content: string(data)}
-	if metaErr != nil {
-		note.MetadataError = metaErr.Error()
-	}
-	created, fresh := s.rememberCreated(note.Path, info, time.Time{})
-	note.Created = created
-	note.Words = wordCount(note.Content)
-	note.Metadata.Tags = append([]string{}, note.Metadata.Tags...)
-	if s.noteCache == nil {
-		s.noteCache = map[string]cachedNote{}
-	}
-	s.noteCache[note.Path] = cachedNote{size: info.Size(), modNano: info.ModTime().UnixNano(), note: cloneNote(note)}
-	return note, fresh, nil
+	note, _, freshCreated, err := s.loadNoteWithInfo(name, file, info, false)
+	return note, freshCreated != "", err
 }
 func cloneNote(note Note) Note {
 	note.Metadata.Tags = append([]string{}, note.Metadata.Tags...)
 	return note
 }
 func (s *Store) forgetNote(name string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	if s.noteCache == nil {
 		return
 	}
 	delete(s.noteCache, name)
 	delete(s.noteCache, filepath.ToSlash(name))
+}
+func (s *Store) forgetPrefix(prefix string) {
+	clean := filepath.ToSlash(prefix)
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.noteCache == nil {
+		return
+	}
+	delete(s.noteCache, prefix)
+	delete(s.noteCache, clean)
+	slashPrefix := clean + "/"
+	for key := range s.noteCache {
+		if strings.HasPrefix(key, slashPrefix) {
+			delete(s.noteCache, key)
+		}
+	}
 }
 func (s *Store) readNote(name string) (Note, error) {
 	note, fresh, err := s.loadNote(name)
@@ -556,63 +636,203 @@ func (s *Store) readNote(name string) (Note, error) {
 	}
 	return note, nil
 }
-func (s *Store) listNotes() ([]Note, error) {
-	notes := []Note{}
-	fresh := false
-	err := filepath.WalkDir(s.root, func(file string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if file == s.root {
-			return nil
-		}
-		rel, _ := filepath.Rel(s.root, file)
-		rel = filepath.ToSlash(rel)
-		if entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if entry.IsDir() {
-			if strings.HasPrefix(entry.Name(), ".") || rel == s.state.Settings.AssetsDir || s.pathExcluded(rel, true) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if s.pathExcluded(rel, false) {
-			return nil
-		}
-		if strings.EqualFold(filepath.Ext(file), ".md") {
-			note, stamped, e := s.loadNote(rel)
-			if e != nil {
-				return e
-			}
-			if stamped {
-				fresh = true
-			}
-			notes = append(notes, note)
-		}
-		return nil
-	})
+func (s *Store) readNoteRO(name string) (Note, bool, error) {
+	var err error
+	name, err = cleanRelative(name)
 	if err != nil {
-		return nil, err
+		return Note{}, false, err
+	}
+	file, err := s.notePath(name)
+	if err != nil {
+		return Note{}, false, err
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return Note{}, false, err
+	}
+	note, _, freshCreated, err := s.loadNoteWithInfo(name, file, info, true)
+	return note, freshCreated != "", err
+}
+func (s *Store) commitCreated(created map[string]string) error {
+	if len(created) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.NoteCreated == nil {
+		s.state.NoteCreated = map[string]string{}
+	}
+	changed := false
+	for k, v := range created {
+		if s.state.NoteCreated[k] == "" {
+			s.state.NoteCreated[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.persist()
+}
+func (s *Store) scanLibrary(readOnly bool) (librarySnapshot, map[string]string, error) {
+	assetsDir := s.state.Settings.AssetsDir
+	patterns := s.excludePatterns()
+	notes := []Note{}
+	tasksByPath := map[string][]Task{}
+	var freshCreated map[string]string
+
+	var walk func(string, string) ([]TreeEntry, error)
+	walk = func(dir, fullDir string) ([]TreeEntry, error) {
+		entries, err := os.ReadDir(fullDir)
+		if err != nil {
+			return nil, err
+		}
+		result := []TreeEntry{}
+		for _, entry := range entries {
+			entryName := entry.Name()
+			if strings.HasPrefix(entryName, ".") || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			p := entryName
+			if dir != "" {
+				p = dir + "/" + entryName
+			}
+			isDir := entry.IsDir()
+			if p == assetsDir || excludeMatch(patterns, p, isDir) {
+				continue
+			}
+			if isDir {
+				children, e := walk(p, filepath.Join(fullDir, entryName))
+				if e != nil {
+					return nil, e
+				}
+				result = append(result, TreeEntry{Path: p, Name: entryName, Type: "folder", Children: children})
+				continue
+			}
+			if strings.EqualFold(path.Ext(entryName), ".md") {
+				info, e := entry.Info()
+				if e != nil {
+					return nil, e
+				}
+				note, noteTasks, createdAt, e := s.loadNoteWithInfo(p, filepath.Join(fullDir, entryName), info, readOnly)
+				if e != nil {
+					return nil, e
+				}
+				if createdAt != "" {
+					if freshCreated == nil {
+						freshCreated = map[string]string{}
+					}
+					freshCreated[note.Path] = createdAt
+				}
+				notes = append(notes, note)
+				if len(noteTasks) > 0 {
+					tasksByPath[note.Path] = noteTasks
+				}
+				result = append(result, TreeEntry{Path: p, Name: entryName, Type: "note"})
+			} else if isDrawingName(entryName) {
+				result = append(result, TreeEntry{Path: p, Name: entryName, Type: "drawing"})
+			} else if kind := officeDocumentType(entryName); kind != "" {
+				result = append(result, TreeEntry{Path: p, Name: entryName, Type: kind})
+			}
+		}
+		sort.SliceStable(result, func(i, j int) bool {
+			if result[i].Type != result[j].Type {
+				return result[i].Type == "folder"
+			}
+			return result[i].Name < result[j].Name
+		})
+		return result, nil
+	}
+
+	tree, err := walk("", s.root)
+	if err != nil {
+		return librarySnapshot{}, nil, err
 	}
 	sort.Slice(notes, func(i, j int) bool { return notes[i].Path < notes[j].Path })
-	if s.noteCache != nil {
-		seen := map[string]bool{}
-		for _, note := range notes {
-			seen[note.Path] = true
+
+	seen := make(map[string]bool, len(notes))
+	tasks := []Task{}
+	groupList := append([]string{}, s.state.Groups...)
+	tagList := append([]string{}, s.state.Tags...)
+	var fpBuilder strings.Builder
+	for _, note := range notes {
+		seen[note.Path] = true
+		fpBuilder.WriteString(note.Path)
+		fpBuilder.WriteString(note.Revision)
+		if noteTasks := tasksByPath[note.Path]; len(noteTasks) > 0 {
+			tasks = append(tasks, noteTasks...)
 		}
+		if note.Metadata.Group != "" {
+			groupList = append(groupList, note.Metadata.Group)
+		}
+		if len(note.Metadata.Tags) > 0 {
+			tagList = append(tagList, note.Metadata.Tags...)
+		}
+	}
+	if treeData, err := json.Marshal(tree); err == nil {
+		fpBuilder.Write(treeData)
+	}
+
+	s.cacheMu.Lock()
+	if s.noteCache != nil {
 		for key := range s.noteCache {
 			if !seen[key] {
 				delete(s.noteCache, key)
 			}
 		}
 	}
-	if fresh {
+	s.cacheMu.Unlock()
+
+	groups := normalizeNames(groupList)
+	sort.Strings(groups)
+	tags := normalizeNames(tagList)
+	sort.Strings(tags)
+
+	if !readOnly && len(freshCreated) > 0 {
 		if err = s.persist(); err != nil {
-			return nil, err
+			return librarySnapshot{}, nil, err
 		}
 	}
-	return notes, nil
+	snap := librarySnapshot{
+		notes:       notes,
+		tree:        tree,
+		groups:      groups,
+		tags:        tags,
+		tasks:       tasks,
+		fingerprint: revision([]byte(fpBuilder.String())),
+	}
+	return snap, freshCreated, nil
+}
+func (s *Store) scanLibraryCoalesced(readOnly bool) (librarySnapshot, map[string]string, error) {
+	if !readOnly {
+		return s.scanLibrary(false)
+	}
+	s.scanMu.Lock()
+	if call := s.scanFlight; call != nil {
+		s.scanMu.Unlock()
+		<-call.done
+		return call.snap, call.freshCreated, call.err
+	}
+	call := &scanCall{done: make(chan struct{})}
+	s.scanFlight = call
+	s.scanMu.Unlock()
+
+	call.snap, call.freshCreated, call.err = s.scanLibrary(true)
+
+	s.scanMu.Lock()
+	if s.scanFlight == call {
+		s.scanFlight = nil
+	}
+	s.scanMu.Unlock()
+	close(call.done)
+	return call.snap, call.freshCreated, call.err
+}
+func (s *Store) listNotes() ([]Note, error) {
+	snap, _, err := s.scanLibrary(false)
+	if err != nil {
+		return nil, err
+	}
+	return snap.notes, nil
 }
 func (s *Store) createNote(name, content string) (Note, error) {
 	name, err := cleanRelative(name)
@@ -807,49 +1027,11 @@ func (s *Store) saveDrawing(name, content, rev string, force bool) (Drawing, err
 	return s.readDrawing(current.Path)
 }
 func (s *Store) tree() ([]TreeEntry, error) {
-	var walk func(string) ([]TreeEntry, error)
-	walk = func(dir string) ([]TreeEntry, error) {
-		full := s.root
-		if dir != "" {
-			var err error
-			full, err = s.safePath(dir)
-			if err != nil {
-				return nil, err
-			}
-		}
-		entries, err := os.ReadDir(full)
-		if err != nil {
-			return nil, err
-		}
-		result := []TreeEntry{}
-		for _, entry := range entries {
-			p := path.Join(dir, entry.Name())
-			if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 || p == s.state.Settings.AssetsDir || s.pathExcluded(p, entry.IsDir()) {
-				continue
-			}
-			if entry.IsDir() {
-				children, e := walk(p)
-				if e != nil {
-					return nil, e
-				}
-				result = append(result, TreeEntry{Path: p, Name: entry.Name(), Type: "folder", Children: children})
-			} else if strings.EqualFold(path.Ext(entry.Name()), ".md") {
-				result = append(result, TreeEntry{Path: p, Name: entry.Name(), Type: "note"})
-			} else if isDrawingName(entry.Name()) {
-				result = append(result, TreeEntry{Path: p, Name: entry.Name(), Type: "drawing"})
-			} else if kind := officeDocumentType(entry.Name()); kind != "" {
-				result = append(result, TreeEntry{Path: p, Name: entry.Name(), Type: kind})
-			}
-		}
-		sort.SliceStable(result, func(i, j int) bool {
-			if result[i].Type != result[j].Type {
-				return result[i].Type == "folder"
-			}
-			return result[i].Name < result[j].Name
-		})
-		return result, nil
+	snap, _, err := s.scanLibrary(false)
+	if err != nil {
+		return nil, err
 	}
-	return walk("")
+	return snap.tree, nil
 }
 func (s *Store) recycle(name string) error {
 	file, err := s.safePath(name)
@@ -882,6 +1064,7 @@ func (s *Store) recycle(name string) error {
 		_ = os.Rename(to, file)
 		return err
 	}
+	s.forgetPrefix(name)
 	return nil
 }
 func (s *Store) restore(id string) error {
@@ -930,6 +1113,7 @@ func (s *Store) restore(id string) error {
 			_ = os.Rename(to, from)
 			return err
 		}
+		s.forgetPrefix(entry.Path)
 		return nil
 	}
 	return os.ErrNotExist
@@ -941,23 +1125,67 @@ func (s *Store) publish(event any) {
 }
 func (s *Store) changed() {
 	s.fingerprint = s.makeFingerprint()
+	if sig, err := computeStatSig(s.root, s.state.Settings.AssetsDir, s.excludePatterns()); err == nil {
+		s.lastStatSig = sig
+	}
 	s.publish(map[string]any{"type": "changed"})
 }
 func (s *Store) makeFingerprint() string {
-	notes, err := s.listNotes()
+	snap, _, err := s.scanLibrary(false)
 	if err != nil {
 		return "error:" + err.Error()
 	}
-	var b strings.Builder
-	for _, note := range notes {
-		b.WriteString(note.Path)
-		b.WriteString(note.Revision)
+	return snap.fingerprint
+}
+func computeStatSig(root, assetsDir string, patterns []excludePattern) (string, error) {
+	hasher := sha256.New()
+	var buf [16]byte
+	var walk func(string, string) error
+	walk = func(dir, fullDir string) error {
+		entries, err := os.ReadDir(fullDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			entryName := entry.Name()
+			if strings.HasPrefix(entryName, ".") || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			p := entryName
+			if dir != "" {
+				p = dir + "/" + entryName
+			}
+			isDir := entry.IsDir()
+			if p == assetsDir || excludeMatch(patterns, p, isDir) {
+				continue
+			}
+			if isDir {
+				_, _ = hasher.Write([]byte{'D', 0})
+				_, _ = hasher.Write([]byte(p))
+				_, _ = hasher.Write([]byte{0})
+				if err := walk(p, filepath.Join(fullDir, entryName)); err != nil {
+					return err
+				}
+				continue
+			}
+			if strings.EqualFold(path.Ext(entryName), ".md") || isDrawingName(entryName) || officeDocumentType(entryName) != "" {
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				_, _ = hasher.Write([]byte{'F', 0})
+				_, _ = hasher.Write([]byte(p))
+				binary.LittleEndian.PutUint64(buf[:8], uint64(info.Size()))
+				binary.LittleEndian.PutUint64(buf[8:], uint64(info.ModTime().UnixNano()))
+				_, _ = hasher.Write(buf[:])
+			}
+		}
+		return nil
 	}
-	if tree, err := s.tree(); err == nil {
-		data, _ := json.Marshal(tree)
-		b.Write(data)
+	if err := walk("", root); err != nil {
+		return "", err
 	}
-	return revision([]byte(b.String()))
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 func (s *Store) Run(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
@@ -970,13 +1198,32 @@ func (s *Store) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.mu.Lock()
-			fingerprint := s.makeFingerprint()
-			if fingerprint != s.fingerprint {
-				s.fingerprint = fingerprint
-				s.publish(map[string]any{"type": "changed"})
+			now := time.Now()
+			s.mu.RLock()
+			root := s.root
+			assetsDir := s.state.Settings.AssetsDir
+			patterns := s.excludePatterns()
+			prevSig := s.lastStatSig
+			due := s.hasDueReminders(now)
+			s.mu.RUnlock()
+
+			sig, sigErr := computeStatSig(root, assetsDir, patterns)
+			if sigErr == nil && sig == prevSig && !due {
+				continue
 			}
-			s.checkReminders(time.Now())
+
+			s.mu.Lock()
+			if sigErr != nil || sig != s.lastStatSig {
+				if sigErr == nil {
+					s.lastStatSig = sig
+				}
+				fingerprint := s.makeFingerprint()
+				if fingerprint != s.fingerprint {
+					s.fingerprint = fingerprint
+					s.publish(map[string]any{"type": "changed"})
+				}
+			}
+			s.checkReminders(now)
 			s.mu.Unlock()
 		case <-versionTicker.C:
 			s.runDailyVersions(time.Now())

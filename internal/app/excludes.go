@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -110,6 +111,13 @@ func parseExcludePattern(line string) (excludePattern, string, bool, error) {
 	if dirOnly {
 		stored += "/"
 	}
+	if runtime.GOOS == "windows" {
+		for i, segment := range collapsed {
+			if segment != "**" {
+				collapsed[i] = strings.ToLower(segment)
+			}
+		}
+	}
 	return excludePattern{dirOnly: dirOnly, basename: !anchored && len(collapsed) == 1, segments: collapsed}, stored, false, nil
 }
 
@@ -130,7 +138,6 @@ func (p excludePattern) matches(rel string, isDir bool) bool {
 
 func matchExcludePart(pattern, name string) bool {
 	if runtime.GOOS == "windows" {
-		pattern = strings.ToLower(pattern)
 		name = strings.ToLower(name)
 	}
 	if pattern == "**" {
@@ -167,9 +174,8 @@ func matchExcludeSegments(pattern, parts []string) bool {
 	return walk(0, 0)
 }
 
-func pathExcluded(lines []string, rel string, isDir bool) bool {
-	patterns, _, err := compileScanExcludes(lines)
-	if err != nil || len(patterns) == 0 {
+func compiledPathExcluded(patterns []excludePattern, rel string, isDir bool) bool {
+	if len(patterns) == 0 {
 		return false
 	}
 	rel = path.Clean(strings.ReplaceAll(rel, "\\", "/"))
@@ -187,6 +193,14 @@ func pathExcluded(lines []string, rel string, isDir bool) bool {
 	return false
 }
 
+func pathExcluded(lines []string, rel string, isDir bool) bool {
+	patterns, _, err := compileScanExcludes(lines)
+	if err != nil || len(patterns) == 0 {
+		return false
+	}
+	return compiledPathExcluded(patterns, rel, isDir)
+}
+
 func excludeMatch(patterns []excludePattern, rel string, isDir bool) bool {
 	for _, pattern := range patterns {
 		if pattern.matches(rel, isDir) {
@@ -196,8 +210,33 @@ func excludeMatch(patterns []excludePattern, rel string, isDir bool) bool {
 	return false
 }
 
+func (s *Store) refreshCompiledExcludes() {
+	patterns, _, err := compileScanExcludes(s.state.Settings.ScanExcludes)
+	if err != nil {
+		s.compiledExcludes = nil
+		s.compiledExcludesSource = nil
+		return
+	}
+	s.compiledExcludes = patterns
+	s.compiledExcludesSource = append([]string{}, s.state.Settings.ScanExcludes...)
+}
+
+func (s *Store) excludePatterns() []excludePattern {
+	if len(s.state.Settings.ScanExcludes) == 0 {
+		return nil
+	}
+	if slices.Equal(s.compiledExcludesSource, s.state.Settings.ScanExcludes) {
+		return s.compiledExcludes
+	}
+	patterns, _, err := compileScanExcludes(s.state.Settings.ScanExcludes)
+	if err != nil {
+		return nil
+	}
+	return patterns
+}
+
 func (s *Store) pathExcluded(rel string, isDir bool) bool {
-	return pathExcluded(s.state.Settings.ScanExcludes, rel, isDir)
+	return compiledPathExcluded(s.excludePatterns(), rel, isDir)
 }
 
 // NormalizeScanExcludes canonicalizes startup and settings exclude rules.

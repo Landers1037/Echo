@@ -209,9 +209,9 @@ func (a *Annotations) withDB(fn func(*sql.DB) error) error {
 }
 
 func (s *Store) validateAnnotationNote(name string) (string, error) {
-	s.mu.Lock()
+	s.mu.RLock()
 	assets := s.state.Settings.AssetsDir
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	name, err := cleanRelative(name)
 	if err != nil {
 		return "", err

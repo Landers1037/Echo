@@ -10,7 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -416,6 +416,8 @@ func (s *Store) move(from, to, rev string, folder bool) (Note, error) {
 		}
 		return Note{}, err
 	}
+	s.forgetPrefix(from)
+	s.forgetPrefix(to)
 	if folder || drawing || office {
 		return Note{}, nil
 	}
@@ -478,25 +480,14 @@ func (s *Store) batchMetadata(paths []string, tags *[]string, group *string, rev
 	return result, nil
 }
 func (s *Store) categories(kind string) ([]string, error) {
-	notes, err := s.listNotes()
+	snap, _, err := s.scanLibrary(false)
 	if err != nil {
 		return nil, err
 	}
-	names := []string{}
 	if kind == "groups" {
-		names = append(names, s.state.Groups...)
-		for _, note := range notes {
-			names = append(names, note.Metadata.Group)
-		}
-	} else {
-		names = append(names, s.state.Tags...)
-		for _, note := range notes {
-			names = append(names, note.Metadata.Tags...)
-		}
+		return snap.groups, nil
 	}
-	names = normalizeNames(names)
-	sort.Strings(names)
-	return names, nil
+	return snap.tags, nil
 }
 func validName(name string) error {
 	if strings.TrimSpace(name) == "" || len([]rune(name)) > 100 || strings.ContainsAny(name, "\r\n\x00") {
@@ -720,81 +711,88 @@ func (s *Store) recoverMigration() error {
 	return os.Remove(s.journalPath())
 }
 func (s *Store) updateSettings(settings Settings) error {
+	_, err := s.updateSettingsEx(settings)
+	return err
+}
+func (s *Store) updateSettingsEx(settings Settings) (bool, error) {
 	if settings.Theme != "system" && settings.Theme != "light" && settings.Theme != "dark" {
-		return fmt.Errorf("无效主题")
+		return false, fmt.Errorf("无效主题")
 	}
 	if !validUIStyle(settings.UIStyle) {
-		return fmt.Errorf("无效界面风格")
+		return false, fmt.Errorf("无效界面风格")
 	}
 	if !regexp.MustCompile(`^#[0-9a-fA-F]{6}$`).MatchString(settings.Accent) {
-		return fmt.Errorf("强调色需要为 #RRGGBB")
+		return false, fmt.Errorf("强调色需要为 #RRGGBB")
 	}
 	if settings.EditorFontSize < 12 || settings.EditorFontSize > 32 {
-		return fmt.Errorf("编辑器字体大小需要在 12–32 px 之间")
+		return false, fmt.Errorf("编辑器字体大小需要在 12–32 px 之间")
 	}
 	if settings.MaxTabs < 5 || settings.MaxTabs > 100 {
-		return fmt.Errorf("最大标签页数量需要在 5–100 之间")
+		return false, fmt.Errorf("最大标签页数量需要在 5–100 之间")
 	}
 	if settings.NoteWidth == "" {
 		settings.NoteWidth = "default"
 	}
 	if !validNoteWidth(settings.NoteWidth) {
-		return fmt.Errorf("无效笔记宽度")
+		return false, fmt.Errorf("无效笔记宽度")
 	}
 	if settings.UIFont == "" {
 		settings.UIFont = "source-han"
 	}
 	if !validUIFont(settings.UIFont) {
-		return fmt.Errorf("无效界面字体")
+		return false, fmt.Errorf("无效界面字体")
 	}
 	if settings.UIFontWeight == "" {
 		settings.UIFontWeight = "regular"
 	}
 	if !validUIFontWeight(settings.UIFontWeight) {
-		return fmt.Errorf("无效字体粗细")
+		return false, fmt.Errorf("无效字体粗细")
 	}
 	if settings.Shortcuts == nil {
 		settings.Shortcuts = map[string]string{}
 	}
 	if err := validateShortcuts(settings.Shortcuts); err != nil {
-		return err
+		return false, err
 	}
 	excludes, err := normalizeScanExcludes(settings.ScanExcludes)
 	if err != nil {
-		return err
+		return false, err
 	}
 	settings.ScanExcludes = excludes
 	if err = normalizeCommandSettings(&settings); err != nil {
-		return err
+		return false, err
 	}
 	dir, err := cleanRelative(settings.AssetsDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	settings.AssetsDir = dir
 	if _, err = s.safePath(dir); err != nil {
-		return err
+		return false, err
 	}
 	old := s.state.Settings
+	libraryChanged := old.AssetsDir != dir || !slices.Equal(old.ScanExcludes, settings.ScanExcludes)
 	if old.AssetsDir == dir {
 		s.state.Settings = settings
 		if err = s.persist(); err != nil {
 			s.state.Settings = old
+			return false, err
 		}
-		return err
+		s.refreshCompiledExcludes()
+		return libraryChanged, nil
 	}
 	if strings.HasPrefix(dir, old.AssetsDir+"/") || strings.HasPrefix(old.AssetsDir, dir+"/") {
-		return fmt.Errorf("新旧资源目录不能互相嵌套")
+		return false, fmt.Errorf("新旧资源目录不能互相嵌套")
 	}
 	to, _ := s.safePath(dir)
 	if entries, e := os.ReadDir(to); e == nil && len(entries) > 0 {
-		return fmt.Errorf("请选择不存在或为空的资源目录")
+		return false, fmt.Errorf("请选择不存在或为空的资源目录")
 	} else if e != nil && !os.IsNotExist(e) {
-		return e
+		return false, e
 	}
 	notes, err := s.listNotes()
 	if err != nil {
-		return err
+		return false, err
 	}
 	j := migrationJournal{From: old.AssetsDir, To: dir, Originals: map[string]string{}, Settings: old, Files: []string{}, Updated: map[string]string{}, Hashes: map[string]string{}}
 	changes := map[string]string{}
@@ -808,7 +806,7 @@ func (s *Store) updateSettings(settings Settings) error {
 	}
 	from, pathErr := s.safePath(old.AssetsDir)
 	if pathErr != nil {
-		return pathErr
+		return false, pathErr
 	}
 	err = filepath.WalkDir(from, func(file string, entry fs.DirEntry, e error) error {
 		if os.IsNotExist(e) {
@@ -832,10 +830,10 @@ func (s *Store) updateSettings(settings Settings) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err = s.writeJournal(j); err != nil {
-		return err
+		return false, err
 	}
 	for _, name := range j.Files {
 		source, e := s.safePath(path.Join(j.From, name))
@@ -874,20 +872,26 @@ func (s *Store) updateSettings(settings Settings) error {
 	}
 	if err != nil {
 		s.state.Settings = old
+		s.refreshCompiledExcludes()
 		if recoverErr := s.recoverMigration(); recoverErr != nil {
-			return fmt.Errorf("%v；%w", err, recoverErr)
+			return false, fmt.Errorf("%v；%w", err, recoverErr)
 		}
-		return err
+		return false, err
 	}
 	j.Committed = true
 	if err = s.writeJournal(j); err != nil {
 		s.state.Settings = old
+		s.refreshCompiledExcludes()
 		if recoverErr := s.recoverMigration(); recoverErr != nil {
-			return fmt.Errorf("%v；%w", err, recoverErr)
+			return false, fmt.Errorf("%v；%w", err, recoverErr)
 		}
-		return err
+		return false, err
 	}
-	return s.recoverMigration()
+	s.refreshCompiledExcludes()
+	if err = s.recoverMigration(); err != nil {
+		return false, err
+	}
+	return libraryChanged, nil
 }
 
 func readLimited(reader io.Reader, limit int64) ([]byte, error) {

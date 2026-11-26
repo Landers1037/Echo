@@ -324,13 +324,26 @@ export default function App() {
   const acceptNote = useCallback((next: Note) => {
     showNoteRef.current(next, next.content, false, null)
   }, [])
-  const refresh = useCallback(async () => {
-    const results = await Promise.all([api<NoteSummary[]>('/notes'), api<TreeEntry[]>('/tree'), api<string[]>('/groups'), api<string[]>('/tags'), api<Task[]>('/tasks'), api<Reminder[]>('/reminders'), api<Plan[]>('/plans'), api<CustomTask[]>('/custom-tasks')])
-    if (!mounted.current) return { notes: [] as NoteSummary[], tree: [] as TreeEntry[] }
-    const notesList = results[0] || []
-    const treeList = results[1] || []
-    setNotes(notesList); setTree(treeList); setGroups(results[2] || []); setTags(results[3] || []); setTasks(results[4] || []); setReminders(results[5] || []); setPlans(results[6] || []); setCustomTasks(results[7] || [])
-    return { notes: notesList, tree: treeList }
+  const refreshInFlight = useRef<Promise<{ notes: NoteSummary[]; tree: TreeEntry[] }> | null>(null)
+  const refresh = useCallback(async (coalesce = false): Promise<{ notes: NoteSummary[]; tree: TreeEntry[] }> => {
+    if (coalesce && refreshInFlight.current) return refreshInFlight.current
+    if (refreshInFlight.current) {
+      await refreshInFlight.current.catch(() => {})
+    }
+    const task = (async () => {
+      const results = await Promise.all([api<NoteSummary[]>('/notes'), api<TreeEntry[]>('/tree'), api<string[]>('/groups'), api<string[]>('/tags'), api<Task[]>('/tasks'), api<Reminder[]>('/reminders'), api<Plan[]>('/plans'), api<CustomTask[]>('/custom-tasks')])
+      if (!mounted.current) return { notes: [] as NoteSummary[], tree: [] as TreeEntry[] }
+      const notesList = results[0] || []
+      const treeList = results[1] || []
+      setNotes(notesList); setTree(treeList); setGroups(results[2] || []); setTags(results[3] || []); setTasks(results[4] || []); setReminders(results[5] || []); setPlans(results[6] || []); setCustomTasks(results[7] || [])
+      return { notes: notesList, tree: treeList }
+    })()
+    refreshInFlight.current = task
+    try {
+      return await task
+    } finally {
+      if (refreshInFlight.current === task) refreshInFlight.current = null
+    }
   }, [])
   const saveActive = useCallback(async (force = false): Promise<void> => {
     flushPendingContent()
@@ -556,7 +569,7 @@ export default function App() {
   }
   const refreshCurrent = useRef<() => void>(() => {})
   refreshCurrent.current = () => {
-    void refresh().catch(() => {})
+    void refresh(true).catch(() => {})
     const current = noteRef.current
     if (current && !dirtyRef.current && !flight.current) void api<Note>(`/notes?path=${query(current.path)}`).then(next => { if (noteRef.current?.path === next.path && !dirtyRef.current && !flight.current && noteRef.current.revision !== next.revision) acceptNote(next) }).catch(() => {})
   }
@@ -992,7 +1005,30 @@ export default function App() {
     finally { setOpeningDirectory(false) }
   }
   async function prepareStorageAction() { if (uploadsInFlight.current) throw new Error('图片正在上传，请完成后再继续。'); await saveActive(); if (uploadsInFlight.current) throw new Error('图片正在上传，请完成后再继续。') }
-  async function saveSettings(next: Settings) { await saveActive(); const result = completeSettings(await api<Settings>('/settings', json('PUT', next))); settingsRef.current = result; setSettings(result); await refreshVersionRepo(); await refresh(); if (noteRef.current) await loadNote(noteRef.current.path, false); toast('设置已保存。') }
+  async function saveSettings(next: Settings) {
+    await saveActive()
+    const prev = settingsRef.current
+    const result = completeSettings(await api<Settings>('/settings', json('PUT', next)))
+    settingsRef.current = result
+    setSettings(result)
+    suppressExternalUntil.current = Date.now() + 500
+    window.clearTimeout(externalRefreshTimer.current)
+    const excludesChanged = prev.scanExcludes.length !== result.scanExcludes.length || prev.scanExcludes.some((item, index) => item !== result.scanExcludes[index])
+    const libraryChanged = prev.assetsDir !== result.assetsDir || excludesChanged
+    if (result.versionRepoEnabled || prev.versionRepoEnabled) await refreshVersionRepo()
+    const maxTabs = tabLimit(result.maxTabs)
+    const activeTab = tempMdPathRef.current || officePath || noteRef.current?.path || null
+    if (!prev.multiTabs && result.multiTabs && activeTab) {
+      applyTabs(pushTab(tabsRef.current, activeTab, maxTabs))
+    } else if (result.multiTabs && tabsRef.current.length > maxTabs) {
+      applyTabs(limitTabs(tabsRef.current, maxTabs, activeTab))
+    }
+    if (libraryChanged) {
+      await refresh()
+      if (noteRef.current) await loadNote(noteRef.current.path, false)
+    }
+    toast('设置已保存。')
+  }
   const refreshVersionRepo = useCallback(async () => {
     if (!settingsRef.current.versionRepoEnabled) { setVersionRepoReady(false); setNoteVersions([]); setActiveVersionId(''); return }
     try {

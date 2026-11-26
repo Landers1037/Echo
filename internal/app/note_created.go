@@ -47,14 +47,7 @@ func remapCreated(in map[string]string, from, to string) map[string]string {
 	return out
 }
 
-func (s *Store) rememberCreated(notePath string, info os.FileInfo, explicit time.Time) (string, bool) {
-	notePath = filepath.ToSlash(notePath)
-	if s.state.NoteCreated == nil {
-		s.state.NoteCreated = map[string]string{}
-	}
-	if created := s.state.NoteCreated[notePath]; created != "" {
-		return created, false
-	}
+func createdTimestamp(info os.FileInfo, explicit time.Time) string {
 	when := explicit
 	if when.IsZero() {
 		when = fileCreated(info)
@@ -65,7 +58,18 @@ func (s *Store) rememberCreated(notePath string, info os.FileInfo, explicit time
 	if when.IsZero() {
 		when = time.Now()
 	}
-	created := when.UTC().Format(time.RFC3339Nano)
+	return when.UTC().Format(time.RFC3339Nano)
+}
+
+func (s *Store) rememberCreated(notePath string, info os.FileInfo, explicit time.Time) (string, bool) {
+	notePath = filepath.ToSlash(notePath)
+	if s.state.NoteCreated == nil {
+		s.state.NoteCreated = map[string]string{}
+	}
+	if created := s.state.NoteCreated[notePath]; created != "" {
+		return created, false
+	}
+	created := createdTimestamp(info, explicit)
 	s.state.NoteCreated[notePath] = created
 	return created, true
 }

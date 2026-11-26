@@ -377,10 +377,11 @@ func (s *Store) versionRepoStatus() (VersionRepoStatus, error) {
 }
 
 func (s *Store) countDirtyVersionNotes(versions *NoteVersions) (int, error) {
-	notes, err := s.listNotes()
+	snap, _, err := s.scanLibraryCoalesced(true)
 	if err != nil {
 		return 0, err
 	}
+	notes := snap.notes
 	latest := map[string]string{}
 	err = versions.withDB(func(db *sql.DB) error {
 		rows, err := db.Query(`SELECT path, object_hash FROM versions v
@@ -752,10 +753,10 @@ func (s *Store) relocateNoteVersions(from, to string) (func() error, error) {
 }
 
 func (s *Store) runDailyVersions(now time.Time) {
-	s.mu.Lock()
+	s.mu.RLock()
 	enabled := s.state.Settings.VersionRepoEnabled
 	auto := s.state.Settings.AutoVersionDaily
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if !enabled || !auto {
 		return
 	}
@@ -830,7 +831,9 @@ func (h *handler) versionRoutes(w http.ResponseWriter, r *http.Request) error {
 			jsonResponse(w, http.StatusNotFound, map[string]string{"error": "接口或请求方法不存在"})
 			return nil
 		}
+		s.mu.RLock()
 		status, err := s.versionRepoStatus()
+		s.mu.RUnlock()
 		if err != nil {
 			return err
 		}
